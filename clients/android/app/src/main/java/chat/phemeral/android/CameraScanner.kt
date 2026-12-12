@@ -40,6 +40,7 @@ internal fun CameraScanner(modifier: Modifier, ticket: ScanTicket, onFrame: (Byt
         val executor = Executors.newSingleThreadExecutor()
         val main = ContextCompat.getMainExecutor(context)
         val active = AtomicBoolean(true)
+        val deliveryPending = AtomicBoolean(false) // At most one optical callback queued on the UI executor.
         val providerFuture = ProcessCameraProvider.getInstance(context)
         var provider: ProcessCameraProvider? = null
         var analysis: ImageAnalysis? = null
@@ -62,7 +63,7 @@ internal fun CameraScanner(modifier: Modifier, ticket: ScanTicket, onFrame: (Byt
                         var luminance: ByteArray? = null
                         try {
                             val now = android.os.SystemClock.elapsedRealtime()
-                            if (active.get() && now - lastAnalysis >= 120) {
+                            if (active.get() && !deliveryPending.get() && now - lastAnalysis >= 120) {
                                 lastAnalysis = now
                                 luminance = copyLuminance(image)
                                 val source = PlanarYUVLuminanceSource(luminance, image.width, image.height,
@@ -70,7 +71,14 @@ internal fun CameraScanner(modifier: Modifier, ticket: ScanTicket, onFrame: (Byt
                                 val result = reader.decode(BinaryBitmap(HybridBinarizer(source)),
                                     mapOf(DecodeHintType.CHARACTER_SET to "US-ASCII"))
                                 val frame = OpticalEnvelope.decode(result.text)
-                                main.execute { if (active.get()) onFrame(frame) else frame.fill(0) }
+                                if (deliveryPending.compareAndSet(false, true)) {
+                                    try {
+                                        main.execute {
+                                            try { if (active.get()) onFrame(frame) else frame.fill(0) }
+                                            finally { deliveryPending.set(false) }
+                                        }
+                                    } catch (_: Exception) { frame.fill(0); deliveryPending.set(false) }
+                                } else frame.fill(0)
                             }
                         } catch (_: ReaderException) {
                             // Ordinary camera frame with no decodable QR. Never log raw result/image.

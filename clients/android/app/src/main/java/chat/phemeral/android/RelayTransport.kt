@@ -27,7 +27,7 @@ internal class RelayTransport(
     private val sendLock = Any()
     private val lifecycleLock = Any()
     private val deadlines = Executors.newSingleThreadScheduledExecutor()
-    private val socket = object : WebSocketClient(endpoint, BoundedWebSocketDraft(), null, 10_000) {
+    private val socket: WebSocketClient = object : WebSocketClient(endpoint, BoundedWebSocketDraft(), null, 10_000) {
         override fun onOpen(handshake: ServerHandshake) {
             if (!stopped.get()) listener.opened() else terminate()
         }
@@ -56,7 +56,7 @@ internal class RelayTransport(
         setSocketFactory(TlsPolicy.socketFactory())
     }
 
-    fun connect() = synchronized(lifecycleLock) {
+    fun connect(): Unit = synchronized(lifecycleLock) {
         if (stopped.get()) return@synchronized
         try {
             deadlines.schedule({ if (!socket.isOpen) terminate() }, 10, TimeUnit.SECONDS)
@@ -85,12 +85,12 @@ internal class RelayTransport(
         }
     }
 
-    private fun terminate() = synchronized(lifecycleLock) {
+    private fun terminate(): Unit = synchronized(lifecycleLock) {
         notifyClosed()
         // Also interrupts blocked connect/TLS/write work; never join a network thread on the UI thread.
         try { socket.socket?.close() } catch (_: Exception) { /* Already closed. */ }
         try { socket.closeConnection(1001, "") } catch (_: Exception) { /* Never log server reasons or exceptions. */ }
     }
 
-    override fun close() = terminate()
+    override fun close(): Unit = terminate()
 }

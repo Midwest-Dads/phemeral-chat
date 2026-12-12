@@ -36,7 +36,7 @@ class DurableStateFileTest {
         }
         override fun syncDirectory(directory: File) {
             if (failAt == "directory-sync") throw IOException("injected")
-            // Directory fsync implementation is Android-specific and separately device-tested.
+            // Android directory fsync is not exercised here; real-device qualification is still required.
         }
     }
 
@@ -77,12 +77,15 @@ class DurableStateFileTest {
         val files = Files()
         DurableStateFile.open(directory, keys, files, create = true).use { store ->
             assertTrue(store.newlyCreated)
+            assertEquals(directory.canonicalPath, String(store.identity(), Charsets.UTF_8))
+            assertTrue(store.identity().size in 1..4096)
             assertArrayEquals(byteArrayOf(), store.load())
             store.commit(byteArrayOf(1, 2, 3))
             assertArrayEquals(byteArrayOf(1, 2, 3), store.load())
         }
         DurableStateFile.open(directory, keys, files, create = false).use { store ->
             assertFalse(store.newlyCreated)
+            assertEquals(directory.canonicalPath, String(store.identity(), Charsets.UTF_8))
             assertArrayEquals(byteArrayOf(1, 2, 3), store.load())
         }
     }

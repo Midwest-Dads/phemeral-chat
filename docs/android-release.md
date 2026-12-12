@@ -1,7 +1,10 @@
 # Android signing and delivery
 
 One app: **Phemeral**, `chat.phemeral.android`. One key, alias `phemeral`. One release stream.
-No separate Dev app/key, no beta-to-stable promotion, no Play Store integration.
+No separate Dev app or persistent development/distribution key, no beta-to-stable promotion,
+no Play Store integration. Private review CI may retain a disposable debug-key APK as an explicit
+test-only exception: same application ID, NOT the permanent certificate, NOT update-compatible
+with a release, and never eligible for the release/publish pipeline.
 
 ## Key custody
 
@@ -33,9 +36,11 @@ GitHub's ephemeral runner deletion is the final cleanup backstop after hard canc
 ## Manual operations
 
 ```sh
-# Trusted main revision only; private candidate, no publication.
+# FUTURE separately approved operation, trusted main only; private candidate, no publication.
+# Endpoint is public configuration, not a place for credentials/query tokens.
 gh workflow run android-release.yml -R Midwest-Dads/phemeral-chat --ref main \
-  -f operation=build -f version=0.0.1
+  -f operation=build -f version="$APPROVED_VERSION" \
+  -f relay_endpoint="$APPROVED_WSS_ENDPOINT" -f relay_mode="$APPROVED_RELAY_MODE"
 
 # After reviewing candidate results. Select the exact successful build run ID.
 gh workflow run android-release.yml -R Midwest-Dads/phemeral-chat --ref main \
@@ -55,11 +60,25 @@ A failed upload/finalize can leave a draft; inspect it rather than overwriting b
 GitHub Releases remain private because the repository is private. The recipient needs repository
 access and a GitHub login to download. Release assets are APK + SHA-256 + evidence JSON.
 
-## Current release restrictions
+## Current candidate and release restrictions
 
-The first foundation build is offline/synthetic-only, arm64 Android 9+. No production service is
-contacted. No real pad storage, QR pairing or chat exists. The verification script explicitly
-rejects service/device permissions (apart from AndroidX's app-local signature receiver permission) until a reviewed feature changes that gate.
+The published 0.0.1/versionCode2 remains the offline/synthetic-only shell. The unmerged real-client
+review branch is code implementation only: no authorized merge, production signing/distribution,
+GHCR publication or deployment. Neither these workflow changes nor CI artifacts authorize a
+release dispatch. The private debug review artifact is for a fresh isolated test device, with
+networking disabled by default; do not uninstall/clear a live relationship to install it.
 
-CI does not prove physical installation, Keystore behavior, optical performance or update
-preservation. Follow `clients/android/README.md` and record actual device evidence separately.
+Real-client release assembly requires an explicit canonical WSS endpoint and mode. Test mode
+rejects production domains; debug rejects production mode. Unsigned content inspection runs
+before loading production credentials. Production verification has NO unsigned/debug-key bypass:
+it still requires the committed permanent certificate and v2 signature, exact identity/version,
+16KiB ZIP/ELF alignment, all five allowed native libraries and non-debuggable output. Content
+policy allows only CAMERA, INTERNET and the AndroidX app-local signature receiver permission;
+it checks backup/cleartext flags and endpoint/mode metadata against the approved build inputs.
+Evidence explicitly records unqualified status and missing independent/physical acceptance.
+
+No dependency lock/checksum regeneration belongs in the final qualification/release workflow.
+CI does not prove physical installation, Keystore/fsync behavior, actual cameras, isolated WSS
+interoperability or update preservation. Follow `clients/android/README.md` and
+`docs/production-acceptance.md`; record actual device evidence separately. The disposable CI
+signer cannot qualify the permanent-certificate update path.

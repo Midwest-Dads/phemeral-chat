@@ -74,19 +74,18 @@ class MainActivity : ComponentActivity() {
 private fun PhemeralScreen(state: ClientUiState, model: ClientViewModel) {
     val context = LocalContext.current
     var permissionDenied by remember { mutableStateOf(false) }
-    var draft by remember { mutableStateOf("") }
+    var draft by remember(state.privacyEpoch) { mutableStateOf("") }
     var aliceCount by remember { mutableStateOf("5") }
     var bobCount by remember { mutableStateOf("5") }
-    var confirmDelete by remember { mutableStateOf<ActionTicket?>(null) }
-    var confirmNew by remember { mutableStateOf<ActionTicket?>(null) }
-    var pendingScan by remember { mutableStateOf<ScanTicket?>(null) }
+    var confirmDelete by remember(state.privacyEpoch) { mutableStateOf<ActionTicket?>(null) }
+    var confirmNew by remember(state.privacyEpoch) { mutableStateOf<ActionTicket?>(null) }
+    var pendingScan by remember(state.privacyEpoch) { mutableStateOf<ScanTicket?>(null) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         permissionDenied = !granted
         val ticket = pendingScan
         pendingScan = null
         if (granted && ticket != null) model.startScanner(ticket)
     }
-    LaunchedEffect(state.privacyEpoch) { draft = ""; confirmDelete = null; confirmNew = null; pendingScan = null }
     val sendEnabled = state.foreground && state.peerReady && !state.busy && state.remaining > 0u && draft.isNotEmpty()
     val canOperate = state.initialized && !state.fatal && !state.busy && state.foreground && state.actions != null
     val startScan = {

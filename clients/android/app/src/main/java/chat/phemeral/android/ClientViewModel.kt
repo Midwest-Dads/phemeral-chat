@@ -112,15 +112,15 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
                     catch (_: MobileException.Busy) { mutableState.update { it.copy(busy = false, notice = "Operation busy. No automatic message retry was scheduled.") } }
                     catch (_: MobileException) { rejected(command) }
                     catch (_: Exception) { fatalStorage() }
-                    finally {
-                        if (command is Command.Scan) command.bytes.fill(0)
-                        if (command is Command.Binary) command.bytes.fill(0)
-                    }
+                    finally { releaseCommand(command) }
                 }
             } catch (_: Exception) { fatalStorage() }
             catch (_: LinkageError) { fatalStorage() }
             finally {
-                stopCurrentSocket()
+                synchronized(lifecycleLock) { alive.set(false); foreground.set(false); stopCurrentSocket() }
+                commands.close()
+                while (true) releaseCommand(commands.tryReceive().getOrNull() ?: break)
+                scope.cancel()
                 try { handle?.close() } finally { try { repository?.close() } finally { worker.close() } }
             }
         }
@@ -181,6 +181,14 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun releaseCommand(command: Command) {
+        when (command) {
+            is Command.Scan -> command.bytes.fill(0)
+            is Command.Binary -> command.bytes.fill(0)
+            is Command.User -> releaseCommand(command.operation)
+            else -> Unit
+        }
+    }
     private fun submit(command: Command): Boolean = alive.get() && foreground.get() && commands.trySend(command).isSuccess
     private fun isCurrent(connection: Connection) = foreground.get() && connection.owner === handle && connection.live.get() && active.get() === connection
     private fun client() = checkNotNull(handle).client

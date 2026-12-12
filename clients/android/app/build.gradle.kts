@@ -125,10 +125,7 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 if (providers.gradleProperty("reviewDependencies").orNull == "true") {
     tasks.register("resolveReviewDependencies") {
         doLast {
-            val names = setOf("releaseCompileClasspath", "releaseRuntimeClasspath", "releaseUnitTestCompileClasspath",
-                "releaseUnitTestRuntimeClasspath", "debugCompileClasspath", "debugRuntimeClasspath",
-                "kotlinCompilerClasspath", "kotlinBuildToolsApiClasspath")
-            configurations.filter { it.isCanBeResolved && it.name in names }.forEach { configuration ->
+            configurations.filter { it.isCanBeResolved }.forEach { configuration ->
                 // Resolve the graph, not ambiguous self-project Android test artifact variants.
                 val failures = configuration.incoming.resolutionResult.allDependencies.filterIsInstance<UnresolvedDependencyResult>()
                 check(failures.isEmpty()) { "Dependency resolution failed for ${configuration.name}" }
