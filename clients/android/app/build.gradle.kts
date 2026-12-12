@@ -1,4 +1,5 @@
 import java.net.URI
+import org.gradle.api.artifacts.result.UnresolvedDependencyResult
 
 plugins {
     id("com.android.application")
@@ -127,7 +128,11 @@ if (providers.gradleProperty("reviewDependencies").orNull == "true") {
             val names = setOf("releaseCompileClasspath", "releaseRuntimeClasspath", "releaseUnitTestCompileClasspath",
                 "releaseUnitTestRuntimeClasspath", "debugCompileClasspath", "debugRuntimeClasspath",
                 "kotlinCompilerClasspath", "kotlinBuildToolsApiClasspath")
-            configurations.filter { it.isCanBeResolved && it.name in names }.forEach { it.resolve() }
+            configurations.filter { it.isCanBeResolved && it.name in names }.forEach { configuration ->
+                // Resolve the graph, not ambiguous self-project Android test artifact variants.
+                val failures = configuration.incoming.resolutionResult.allDependencies.filterIsInstance<UnresolvedDependencyResult>()
+                check(failures.isEmpty()) { "Dependency resolution failed for ${configuration.name}" }
+            }
         }
     }
 }

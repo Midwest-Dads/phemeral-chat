@@ -163,7 +163,7 @@ private fun PhemeralScreen(state: ClientUiState, model: ClientViewModel) {
                     CameraScanner(Modifier.fillMaxWidth().height(280.dp), ticket, { model.scan(ticket, it) }, { model.cameraUnavailable(ticket) })
                 }
                 Text("Scan progress: ${state.scanned} / ${state.scanTotal}", color = MaterialTheme.colorScheme.onSurface)
-                TextButton(onClick = { model.resetScanner(state.actions) }) { Text("Stop / clear partial scan only") }
+                TextButton(onClick = { model.resetScanner(state.actions, state.scanTicket) }) { Text("Stop / clear partial scan only") }
             }
         }
         if (state.frames.isNotEmpty() && state.foreground && !state.fatal) item { QrCarousel(state.frames) }

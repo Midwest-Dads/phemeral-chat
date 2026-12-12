@@ -84,7 +84,7 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
         data class Begin(val alice: Int, val bob: Int) : Command
         data class Scan(val ticket: ScanTicket, val generation: ULong, val bytes: ByteArray) : Command
         data class ScanStart(val ticket: ScanTicket) : Command
-        data class ScanReset(val epoch: Long) : Command
+        data class ScanReset(val ticket: ScanTicket, val epoch: Long) : Command
         data object Redisplay : Command
         data object Connect : Command
         data object Disconnect : Command
@@ -155,9 +155,9 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
         return ScanTicket(scanEpoch.incrementAndGet(), actions.owner)
     }
     internal fun startScanner(ticket: ScanTicket) = submit(Command.ScanStart(ticket))
-    internal fun resetScanner(ticket: ActionTicket?): Boolean {
-        if (ticket == null || !valid(ticket)) return false
-        return user(ticket, Command.ScanReset(scanEpoch.incrementAndGet()))
+    internal fun resetScanner(ticket: ActionTicket?, scan: ScanTicket?): Boolean {
+        if (ticket == null || scan == null || !valid(ticket) || scan.owner !== ticket.owner || mutableState.value.scanTicket !== scan) return false
+        return user(ticket, Command.ScanReset(scan, scanEpoch.incrementAndGet()))
     }
     internal fun redisplay(ticket: ActionTicket?) = user(ticket, Command.Redisplay)
     internal fun connect(ticket: ActionTicket?) = user(ticket, Command.Connect)
@@ -185,9 +185,10 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
     private fun isCurrent(connection: Connection) = foreground.get() && connection.owner === handle && connection.live.get() && active.get() === connection
     private fun client() = checkNotNull(handle).client
 
-    private fun execute(command: Command) {
+    private fun currentScan(ticket: ScanTicket): Boolean = foreground.get() && alive.get() && ticket.owner === handle && ticket.epoch == scanEpoch.get()
+    private fun execute(command: Command, actions: ActionTicket? = null) {
         when (command) {
-            is Command.User -> { if (valid(command.ticket)) execute(command.operation) }
+            is Command.User -> { if (valid(command.ticket)) execute(command.operation, command.ticket) }
             Command.Wake -> { if (!foreground.get()) invalidateNative(); refresh(); maybeConnect() }
             Command.Tick -> {
                 val connection = active.get()
@@ -215,8 +216,12 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
                     refresh("Disconnected. Any attempted delivery remains unconfirmed.")
                 }
             }
-            Command.Connect -> { wantConnection = true; retryAt = 0; maybeConnect() }
-            Command.Disconnect -> { wantConnection = false; invalidateNative(); refresh("Offline. No messages are queued for later.") }
+            Command.Connect -> {
+                scanEpoch.incrementAndGet()
+                mutableState.update { it.copy(scanner = false, scanTicket = null) }
+                wantConnection = true; retryAt = 0; maybeConnect()
+            }
+            Command.Disconnect -> { wantConnection = false; stopCurrentSocket(); invalidateNative(); refresh("Offline. No messages are queued for later.") }
             is Command.Send -> if (isCurrent(command.connection)) {
                 val generation = command.connection.generation.get() ?: return
                 mutableState.update { it.copy(busy = true) }
@@ -233,25 +238,30 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
                 stopForPairing()
                 mutableState.update { it.copy(busy = true) }
                 val frames = client().beginPairing(command.alice.toUShort(), command.bob.toUShort())
-                showFrames(frames, "Display this privately to your intended peer, then scan their reply.")
+                showFrames(frames, "Display this privately to your intended peer, then scan their reply.", actions = actions)
             }
             is Command.ScanStart -> if (foreground.get() && command.ticket.epoch == scanEpoch.get() && command.ticket.owner === handle) {
                 if (!command.ticket.started.compareAndSet(false, true)) return
                 stopForPairing(invalidateScanner = false)
                 command.ticket.nativeGeneration.set(command.ticket.owner.client.resetScanner())
-                mutableState.update { it.copy(scanner = true, scanTicket = command.ticket, frames = emptyList(), scanned = 0, scanTotal = 0, notice = "Scan only your intended peer's private Phemeral exchange.") }
+                synchronized(lifecycleLock) {
+                    if (currentScan(command.ticket)) mutableState.update { it.copy(scanner = true, scanTicket = command.ticket, frames = emptyList(), scanned = 0, scanTotal = 0, notice = "Scan only your intended peer's private Phemeral exchange.") }
+                }
                 refresh()
             }
             is Command.Scan -> if (foreground.get() && mutableState.value.scanner && command.ticket.epoch == scanEpoch.get() && command.ticket.owner === handle) {
                 val update = command.ticket.owner.client.scan(command.generation, command.bytes)
-                mutableState.update { it.copy(scanned = update.received.toInt(), scanTotal = update.total.toInt()) }
+                if (!currentScan(command.ticket)) { update.frames.forEach { it.fill(0) }; refresh(); return }
+                synchronized(lifecycleLock) {
+                    if (currentScan(command.ticket)) mutableState.update { it.copy(scanned = update.received.toInt(), scanTotal = update.total.toInt()) }
+                }
                 if (update.frames.isNotEmpty() || update.complete) {
                     showFrames(update.frames, if (update.complete) "Local optical confirmation saved. The peer must finish confirmation before chat becomes ready."
-                        else "Reply saved. Display it to the original displayer, then scan their final confirmation.")
+                        else "Reply saved. Display it to the original displayer, then scan their final confirmation.", scan = command.ticket)
                 } else refresh()
             }
-            is Command.ScanReset -> if (command.epoch == scanEpoch.get()) { client().resetScanner(); mutableState.update { it.copy(scanner = false, scanTicket = null, scanned = 0, scanTotal = 0, notice = "Partial scan cleared. Durable pairing state was kept.") } }
-            Command.Redisplay -> if (foreground.get()) { stopForPairing(); showFrames(client().pairingFrames(), "Saved exchange. Keep it private; never photograph, share or upload it.") }
+            is Command.ScanReset -> if (command.epoch == scanEpoch.get() && command.ticket.owner === handle && mutableState.value.scanTicket === command.ticket && mutableState.value.scanner) { client().resetScanner(); mutableState.update { it.copy(scanner = false, scanTicket = null, scanned = 0, scanTotal = 0, notice = "Partial scan cleared. Durable pairing state was kept.") } }
+            Command.Redisplay -> if (foreground.get()) { stopForPairing(); showFrames(client().pairingFrames(), "Saved exchange. Keep it private; never photograph, share or upload it.", actions = actions) }
             Command.Delete -> {
                 stopForPairing(); client().deleteRelationship()
                 mutableState.update { it.copy(frames = emptyList(), messages = emptyList(), scanner = false, privacyEpoch = it.privacyEpoch + 1) }
@@ -292,9 +302,17 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
                 notice = notice ?: if (!it.initialized) "Protected state opened. Use harmless test data until qualification is complete." else it.notice)
         }
     }
-    private fun showFrames(frames: List<ByteArray>, notice: String) {
-        mutableState.update { it.copy(frames = if (foreground.get()) frames else emptyList(), scanner = false) }
-        refresh(notice)
+    private fun showFrames(frames: List<ByteArray>, notice: String, actions: ActionTicket? = null, scan: ScanTicket? = null) {
+        val displayed = synchronized(lifecycleLock) {
+            if (!foreground.get() || (actions != null && !valid(actions)) || (scan != null && !currentScan(scan))) false
+            else {
+                scanEpoch.incrementAndGet()
+                mutableState.update { it.copy(frames = frames, scanner = false, scanTicket = null) }
+                true
+            }
+        }
+        if (!displayed) frames.forEach { it.fill(0) }
+        refresh(if (displayed) notice else "Display cleared after a lifetime change. Redisplay saved state explicitly if needed.")
     }
     private fun stopForPairing(invalidateScanner: Boolean = true) {
         if (invalidateScanner) scanEpoch.incrementAndGet()
