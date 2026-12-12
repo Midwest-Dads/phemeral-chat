@@ -281,11 +281,11 @@ impl Drop for Registration {
         }
     }
 }
-async fn up(State(relay): State<Relay>) -> StatusCode {
+async fn up(State(relay): State<Relay>) -> Response {
     if relay.is_ready() {
-        StatusCode::OK
+        "ok".into_response()
     } else {
-        StatusCode::SERVICE_UNAVAILABLE
+        StatusCode::SERVICE_UNAVAILABLE.into_response()
     }
 }
 async fn upgrade(

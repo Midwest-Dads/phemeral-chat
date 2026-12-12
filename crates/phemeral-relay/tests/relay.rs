@@ -506,13 +506,9 @@ async fn image_load() {
 #[tokio::test]
 async fn health_is_not_pairing_readiness() {
     let s = Server::start(Config::default()).await;
-    assert_eq!(
-        reqwest::get(format!("{}/up", s.http))
-            .await
-            .unwrap()
-            .status(),
-        200
-    );
+    let response = reqwest::get(format!("{}/up", s.http)).await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.bytes().await.unwrap().as_ref(), b"ok");
     assert_eq!(s.relay.stats().active_routes, 0);
     s.stop().await;
 }
