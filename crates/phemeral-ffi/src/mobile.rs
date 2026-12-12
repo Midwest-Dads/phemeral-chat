@@ -251,7 +251,7 @@ impl MobileClient {
             .as_ref()
             .is_none_or(|n| n.generation != generation)
         {
-            return Err(MobileError::Unavailable);
+            return Err(MobileError::Stale);
         }
         let mut n = i.network.take().ok_or(MobileError::Unavailable)?;
         let output = process(&mut i.conversation, &mut n, &packet)?;
@@ -263,6 +263,7 @@ impl MobileClient {
     }
     pub fn prepare_message(&self, generation: u64, text: String) -> Result<Vec<u8>> {
         let mut i = self.lock()?;
+        if i.network.as_ref().is_some_and(|n|n.generation!=generation){return Err(MobileError::Stale)}
         if !i.network.as_ref().is_some_and(|n| {
             n.generation == generation
                 && n.registered
@@ -299,7 +300,7 @@ impl MobileClient {
             .as_ref()
             .is_none_or(|n| n.generation != generation)
         {
-            return Err(MobileError::Unavailable);
+            return Err(MobileError::Stale);
         }
         let mut n = i.network.take().ok_or(MobileError::Unavailable)?;
         if (!n.registered && n.started.elapsed() > Duration::from_secs(5))
@@ -320,6 +321,7 @@ impl MobileClient {
             outbound.push(wrap(&mut n, p)?)
         }
         let peer_ready = n.peer.as_ref().is_some_and(PeerSession::ready);
+        if generation!=self.active_generation.load(Ordering::SeqCst){return Err(MobileError::Unavailable)}
         i.network = Some(n);
         Ok(NetworkUpdate {
             outbound,
