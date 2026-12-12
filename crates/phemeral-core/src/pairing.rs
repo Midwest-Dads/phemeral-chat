@@ -15,7 +15,7 @@ pub(crate) struct Offer {
     control: [u8; 32],
     pub material: Vec<u8>,
     auth: [u8; 32],
-    challenge: Option<Id>,
+    pub(crate) challenge: Option<Id>,
 }
 fn random<const N: usize>() -> Result<[u8; N]> {
     let mut b = [0; N];

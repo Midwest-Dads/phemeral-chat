@@ -151,3 +151,32 @@ fn missing_corrupt_or_busy_store_fails_closed() {
     drop(a);
     assert!(Peer::resume(path).is_err());
 }
+
+#[test]
+fn valid_camera_checksums_do_not_authorize_a_modified_topup() {
+    use phemeral_optical::{Scan, Scanner, split};
+    let (_dir, mut a, mut b) = peers();
+    pair(&mut a, &mut b, 1, 1);
+    let original = a.start(1, 1).unwrap();
+    let mut camera = Scanner::default();
+    let mut payload = original
+        .iter()
+        .find_map(|frame| match camera.accept(frame).unwrap() {
+            Scan::Complete(data) => Some(data),
+            _ => None,
+        })
+        .unwrap();
+    // Simulate a changed transfer without inspecting any private peer state.
+    let n = payload.len();
+    payload[n - 1] ^= 1;
+    let mut forged = split(&payload).unwrap();
+    let last = forged.pop().unwrap();
+    for frame in forged {
+        assert!(matches!(b.scan(&frame), Ok(Progress::Scanning { .. })));
+    }
+    assert!(matches!(b.scan(&last), Err(Error::Rejected)));
+    capacity(&a, &b, 1, 1);
+    let reply = scan(&mut b, &original);
+    b.finish(&a.confirm(&reply).unwrap()).unwrap();
+    capacity(&a, &b, 2, 2);
+}

@@ -133,3 +133,18 @@ mod tests {
         }
     }
 }
+#[test]
+fn valid_checksum_does_not_override_inconsistent_role() {
+    use crate::Conversation;
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("new");
+    let mut a = Conversation::create(&p).unwrap();
+    a.start(1, 1).unwrap();
+    let mut state = a.store.read().unwrap();
+    state.bob = true;
+    let bytes = serde_json::to_vec(&state).unwrap();
+    let mut corrupt = Sha256::digest(&bytes).to_vec();
+    corrupt.extend(bytes);
+    fs::write(p.join("state"), corrupt).unwrap();
+    assert_eq!(a.prepare("blocked"), Err(Error::Storage));
+}

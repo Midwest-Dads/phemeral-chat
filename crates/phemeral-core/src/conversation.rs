@@ -59,7 +59,8 @@ impl State {
         let mut prev = None;
         for e in &self.epochs {
             let o = &e.offer;
-            if !o.valid_after(prev)
+            if o.challenge.is_none()
+                || !o.valid_after(prev)
                 || !e.send.valid(o.generation, dir(self.bob), o.count(self.bob))
                 || e.seen.len() != o.count(!self.bob) as usize
             {
@@ -67,9 +68,9 @@ impl State {
             }
             prev = Some(o);
         }
-        self.pending
-            .as_ref()
-            .is_none_or(|p| self.epochs.len() < 32 && p.valid_after(prev))
+        self.pending.as_ref().is_none_or(|p| {
+            self.epochs.len() < 32 && p.challenge.is_some() == self.bob && p.valid_after(prev)
+        })
     }
     pub fn last(&self) -> Option<&Offer> {
         self.epochs.last().map(|e| &e.offer)
