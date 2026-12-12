@@ -1,0 +1,20 @@
+[package]
+name = "phemeral-ffi"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+phemeral-crypto = { path = "../phemeral-crypto" }
+uniffi = "=0.29.4"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]

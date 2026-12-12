@@ -1,0 +1,127 @@
+name: Android release
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Build a signed candidate, or publish an existing verified candidate
+        type: choice
+        options: [build, publish]
+        default: build
+        required: true
+      version:
+        description: Version name for build (for example 0.0.1)
+        type: string
+        default: '0.0.1'
+      candidate_run_id:
+        description: Successful build run ID (required for publish)
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: android-delivery
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && inputs.operation == 'build'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: '2'
+      RELEASE_VERSION: ${{ inputs.version }}
+      RELEASE_CODE: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Validate inputs before using credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$RELEASE_CODE" =~ ^[1-9][0-9]*$ ]]
+          test "$RELEASE_CODE" -lt 2100000000
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0' 'ndk;28.2.13676358'
+      - run: rustup toolchain install 1.91.1 --profile minimal --component rustfmt,clippy
+      - run: cargo fmt --all --check && cargo clippy --locked --workspace --all-targets --all-features -- -D warnings && cargo test --locked --workspace --all-features
+      - run: scripts/android/check-wrapper.sh && node --test scripts/android/verify-apk.test.mjs
+      - run: scripts/android/build-native.sh
+      - name: Check unsigned app first
+        working-directory: clients/android
+        run: ./gradlew --no-daemon --max-workers=2 lintRelease testReleaseUnitTest assembleRelease
+      - name: Sign release with persistent Phemeral key
+        env:
+          PHEMERAL_ANDROID_KEYSTORE_BASE64: ${{ secrets.PHEMERAL_ANDROID_KEYSTORE_BASE64 }}
+          PHEMERAL_ANDROID_STORE_PASSWORD: ${{ secrets.PHEMERAL_ANDROID_STORE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          temporary=$(mktemp -d)
+          trap 'rm -rf -- "$temporary"' EXIT
+          test -n "$PHEMERAL_ANDROID_KEYSTORE_BASE64"
+          test -n "$PHEMERAL_ANDROID_STORE_PASSWORD"
+          export PHEMERAL_ANDROID_KEYSTORE_PATH="$temporary/phemeral.jks"
+          printf '%s' "$PHEMERAL_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$PHEMERAL_ANDROID_KEYSTORE_PATH"
+          unset PHEMERAL_ANDROID_KEYSTORE_BASE64
+          clients/android/gradlew -p clients/android --no-daemon --max-workers=2 assembleRelease \
+            -PreleaseVersion="$RELEASE_VERSION" -PreleaseVersionCode="$RELEASE_CODE"
+          mkdir candidate
+          cp clients/android/app/build/outputs/apk/release/app-release.apk "candidate/phemeral-android-$RELEASE_VERSION.apk"
+      - name: Verify signature, metadata, native alignment and evidence
+        run: |
+          set -euo pipefail
+          apk="candidate/phemeral-android-$RELEASE_VERSION.apk"
+          node scripts/android/verify-apk.mjs "$apk" "$RELEASE_VERSION" "$RELEASE_CODE" > candidate/candidate-evidence.json
+          (cd candidate && sha256sum "phemeral-android-$RELEASE_VERSION.apk" > "phemeral-android-$RELEASE_VERSION.apk.sha256")
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-candidate
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 30
+  publish:
+    if: github.ref == 'refs/heads/main' && inputs.operation == 'publish'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Validate candidate run
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN_ID" --jq \
+            '.status == "completed" and .conclusion == "success" and .event == "workflow_dispatch" and .head_branch == "main" and .path == ".github/workflows/android-release.yml"' | grep -qx true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: android-candidate
+          path: candidate
+          run-id: ${{ inputs.candidate_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager 'build-tools;35.0.0'
+      - run: node scripts/android/publish-candidate.mjs
