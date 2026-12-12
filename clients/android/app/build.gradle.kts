@@ -48,7 +48,14 @@ android {
     sourceSets["main"].java.srcDir(layout.buildDirectory.dir("generated/uniffi"))
     sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("generated/jniLibs"))
     packaging { jniLibs { useLegacyPackaging = false } }
-    lint { abortOnError = true; warningsAsErrors = true }
+    lint {
+        abortOnError = true
+        warningsAsErrors = true
+        // Deliberately frozen first-phone toolchain/API; upgrade separately, not on each CI run.
+        // ChromeOS/x86 is not supported by this arm64-only phone prototype.
+        disable += setOf("OldTargetApi", "AndroidGradlePluginVersion", "GradleDependency",
+            "NewerVersionAvailable", "ChromeOsAbiSupport")
+    }
 }
 
 dependencies {

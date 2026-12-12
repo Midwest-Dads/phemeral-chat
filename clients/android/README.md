@@ -53,3 +53,8 @@ mitigations, not privileged anti-rollback. A rooted/compromised endpoint is outs
 
 Physical pairing and chat acceptance come later, after real mobile pad persistence and the
 client–relay authentication contract are reviewed. Never use production services in development.
+
+Dependency-update suggestions and `OldTargetApi` are excluded from warnings-as-errors while the
+first-device toolchain is deliberately frozen at API36. ChromeOS ABI lint is excluded because
+only arm64 phones are supported. Other lint findings remain blocking; no broad lint baseline
+is used. Plan a separate SDK/dependency upgrade and device compatibility review before wider use.
