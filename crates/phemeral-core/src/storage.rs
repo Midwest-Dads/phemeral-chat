@@ -91,3 +91,45 @@ impl Store {
         Ok(())
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Conversation;
+    #[test]
+    fn commit_barrier_on_both_paths() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a");
+        let q = d.path().join("b");
+        let mut a = Conversation::create(&p).unwrap();
+        let mut b = Conversation::create(&q).unwrap();
+        for f in a.start(2, 1).unwrap() {
+            b.scan(&f).unwrap();
+        }
+        b.finish(&a.confirm(&b.reply().unwrap()).unwrap()).unwrap();
+        a.store.fault = Some(Fault::Before);
+        assert_eq!(a.prepare("before"), Err(Error::Storage));
+        drop(a);
+        let mut a = Conversation::resume(&p).unwrap();
+        assert_eq!(a.status().unwrap().remaining, 2);
+        a.store.fault = Some(Fault::After);
+        assert_eq!(a.prepare("after"), Err(Error::Storage));
+        drop(a);
+        let mut a = Conversation::resume(&p).unwrap();
+        assert_eq!(a.status().unwrap().remaining, 1);
+        let msg = a.prepare("synthetic plaintext marker").unwrap();
+        b.store.fault = Some(Fault::Before);
+        assert_eq!(b.open(&msg), Err(Error::Storage));
+        drop(b);
+        let mut b = Conversation::resume(&q).unwrap();
+        b.store.fault = Some(Fault::After);
+        assert_eq!(b.open(&msg), Err(Error::Storage));
+        drop(b);
+        let mut b = Conversation::resume(&q).unwrap();
+        assert_eq!(b.open(&msg), Err(Error::Rejected));
+        for peer in [a, b] {
+            let stored = fs::read(peer.store.dir.join("state")).unwrap();
+            let marker = b"synthetic plaintext marker";
+            assert!(!stored.windows(marker.len()).any(|w| w == marker));
+        }
+    }
+}
