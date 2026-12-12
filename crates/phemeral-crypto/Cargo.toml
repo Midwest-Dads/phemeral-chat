@@ -6,3 +6,6 @@ publish = false
 
 [dependencies]
 serde = {version="1", features=["derive"]}
+phemeral-protocol={path="../phemeral-protocol"}
+hmac="0.12"
+sha2="0.10"
