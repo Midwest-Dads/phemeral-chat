@@ -1,0 +1,241 @@
+//! Platform-encrypted mobile storage; never uses the headless filesystem adapter.
+//! Callback success is a durability barrier. Privileged valid rollback is out of scope.
+use crate::{Error, Result};
+use phemeral_crypto::{self as crypto, SLOT};
+use phemeral_optical::{self as optical, Scan};
+use phemeral_protocol::{self as wire, Header};
+use phemeral_session::{Descriptor, LocalKeys, hash, random, valid_public};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+const MAX_STATE: usize = 12_000_000;
+/// Single-writer platform callback. Empty load is legal only for explicit creation.
+/// Must not reenter the owning client or return before encrypted durable commit.
+pub trait SecureStorage: Send + Sync {
+    fn load(&self) -> Result<Vec<u8>>;
+    fn commit(&self, plaintext: &[u8]) -> Result<()>;
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Offer {
+    id: [u8;16], generation: u64, nonce: [u8;32], counts: [u16;2], control: [u8;32],
+    alice_relay: [u8;32], alice_peer: [u8;32], previous: [u8;32], material: Vec<u8>, auth: [u8;32],
+}
+fn material_size(counts: [u16;2]) -> Result<usize> {
+    let n = usize::from(counts[0]) + usize::from(counts[1]);
+    if counts.contains(&0) || n > 400 { return Err(Error::Limit); } Ok(n*SLOT)
+}
+fn rnd<const N:usize>() -> Result<[u8;N]> { random().map_err(|_|Error::Random) }
+impl Offer {
+    fn unsigned(&self) -> Vec<u8> {
+        let mut b = b"PHO1\x00".to_vec(); b.extend(self.id); b.extend(self.generation.to_be_bytes()); b.extend(self.nonce);
+        b.extend(self.counts[0].to_be_bytes()); b.extend(self.counts[1].to_be_bytes()); b.extend(self.control);
+        b.extend(self.alice_relay); b.extend(self.alice_peer); b.extend(self.previous); b.extend(&self.material); b
+    }
+    fn encode(&self) -> Vec<u8> { let mut b=self.unsigned(); b.extend(self.auth); b }
+    fn parse(b:&[u8])->Result<Self> {
+        if b.len()<225 || &b[..5]!=b"PHO1\x00" { return Err(Error::Rejected); }
+        let counts=[u16::from_be_bytes(b[61..63].try_into().unwrap()),u16::from_be_bytes(b[63..65].try_into().unwrap())];
+        if b.len()!=225+material_size(counts)? { return Err(Error::Rejected); }
+        let o=Self { id:b[5..21].try_into().unwrap(),generation:u64::from_be_bytes(b[21..29].try_into().unwrap()),nonce:b[29..61].try_into().unwrap(), counts,control:b[65..97].try_into().unwrap(),alice_relay:b[97..129].try_into().unwrap(),alice_peer:b[129..161].try_into().unwrap(),previous:b[161..193].try_into().unwrap(),material:b[193..b.len()-32].to_vec(),auth:b[b.len()-32..].try_into().unwrap() };
+        if !o.valid_fields() { return Err(Error::Rejected); } Ok(o)
+    }
+    fn valid_fields(&self)->bool { self.id!=[0;16] && self.nonce!=[0;32] && self.control!=[0;32] && material_size(self.counts)==Ok(self.material.len()) && valid_public(&self.alice_relay) && valid_public(&self.alice_peer) && self.alice_relay!=self.alice_peer }
+    fn valid_after(&self, previous:Option<&Epoch>)->bool {
+        self.valid_fields() && match previous {
+            None=>self.generation==1 && self.previous==[0;32] && self.auth==[0;32],
+            Some(p)=>self.generation==p.offer.generation+1 && self.id==p.offer.id && self.nonce!=p.offer.nonce && self.previous==p.commitment() && crypto::verified(&p.offer.control,&domain(b"Phemeral/replenish/v1\0",&self.unsigned()),&self.auth),
+        }
+    }
+}
+fn domain(prefix:&[u8],bytes:&[u8])->Vec<u8> { let mut b=prefix.to_vec(); b.extend(bytes); b }
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reply { offer_hash:[u8;32],challenge:[u8;32],bob_relay:[u8;32],bob_peer:[u8;32],auth:[u8;32] }
+impl Reply {
+    fn unsigned(&self)->Vec<u8> { let mut b=b"PHO1\x01".to_vec(); b.extend(self.offer_hash); b.extend(self.challenge); b.extend(self.bob_relay); b.extend(self.bob_peer); b }
+    fn encode(&self)->Vec<u8> { let mut b=self.unsigned(); b.extend(self.auth); b }
+    fn parse(b:&[u8])->Result<Self> { if b.len()!=165 || &b[..5]!=b"PHO1\x01" {return Err(Error::Rejected)} Ok(Self {offer_hash:b[5..37].try_into().unwrap(),challenge:b[37..69].try_into().unwrap(),bob_relay:b[69..101].try_into().unwrap(),bob_peer:b[101..133].try_into().unwrap(),auth:b[133..165].try_into().unwrap()}) }
+    fn transcript(&self,o:&Offer)->Vec<u8> { let mut b=domain(b"Phemeral/optical-reply/v1\0",&o.encode()); b.extend(self.unsigned()); b }
+    fn valid(&self,o:&Offer)->bool {
+        let keys=[o.alice_relay,o.alice_peer,self.bob_relay,self.bob_peer];
+        self.challenge!=[0;32] && self.offer_hash==hash(&o.encode()) && keys.iter().all(valid_public) && (0..4).all(|i|(0..i).all(|j|keys[i]!=keys[j])) && crypto::verified(&o.control,&self.transcript(o),&self.auth)
+    }
+    fn final_packet(&self,o:&Offer)->Vec<u8> {
+        let mut b=b"PHO1\x02".to_vec(); b.extend(hash(&o.encode())); b.extend(hash(&self.encode()));
+        let mut transcript=domain(b"Phemeral/optical-final/v1\0",&o.encode()); transcript.extend(self.encode()); transcript.extend(&b);
+        b.extend(crypto::tag(&o.control,&transcript)); b
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Epoch { offer:Offer,reply:Reply,next:u16,seen:Vec<bool> }
+impl Epoch {
+    fn commitment(&self)->[u8;32] { let mut b=domain(b"Phemeral/confirmed-pair/v1\0",&self.offer.encode()); b.extend(self.reply.encode()); hash(&b) }
+    fn slot(&self,to_alice:bool,index:u16)->Result<&[u8;SLOT]> {
+        if index>=self.offer.counts[to_alice as usize] {return Err(Error::Rejected)}
+        let offset=(usize::from(index)+if to_alice {usize::from(self.offer.counts[0])}else{0})*SLOT;
+        self.offer.material.get(offset..offset+SLOT).ok_or(Error::Storage)?.try_into().map_err(|_|Error::Storage)
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pending { offer:Offer,keys:LocalKeys,reply:Option<Reply> }
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct State { format:u8,revision:u64,deleted:bool,role:Option<u8>,epochs:Vec<Epoch>,keys:Option<LocalKeys>,pending:Option<Pending> }
+impl Default for State { fn default()->Self {Self {format:1,revision:0,deleted:false,role:None,epochs:vec![],keys:None,pending:None}} }
+impl State {
+    fn valid(&self)->bool {
+        if self.format!=1 || self.epochs.len()>32 || self.role.is_some_and(|r|r>1) {return false}
+        if self.deleted {return self.role.is_none() && self.epochs.is_empty() && self.keys.is_none() && self.pending.is_none()}
+        if self.role.is_none() {return self.epochs.is_empty() && self.keys.is_none() && self.pending.is_none()}
+        let role=self.role.unwrap() as usize; let mut previous=None;
+        for e in &self.epochs {
+            if !e.offer.valid_after(previous) || !e.reply.valid(&e.offer) || e.next>e.offer.counts[role] || e.seen.len()!=usize::from(e.offer.counts[1-role]) {return false}
+            previous=Some(e);
+        }
+        match (self.epochs.last(),&self.keys) {
+            (Some(e),Some(k)) if k.valid() && k.relay_public()==if role==0 {e.offer.alice_relay}else{e.reply.bob_relay} && k.peer_public()==if role==0 {e.offer.alice_peer}else{e.reply.bob_peer}=>{},
+            (None,None)=>{},_=>return false,
+        }
+        if let Some(p)=&self.pending {
+            if self.epochs.len()>=32 || !p.offer.valid_after(previous) || !p.keys.valid() {return false}
+            if role==0 { if p.reply.is_some() || p.keys.relay_public()!=p.offer.alice_relay || p.keys.peer_public()!=p.offer.alice_peer {return false} }
+            else if !p.reply.as_ref().is_some_and(|r|r.valid(&p.offer) && r.bob_relay==p.keys.relay_public() && r.bob_peer==p.keys.peer_public()) {return false}
+        } else if self.epochs.is_empty() {return false}
+        true
+    }
+    fn append(&mut self,p:Pending,reply:Reply) { let role=self.role.unwrap() as usize; let seen=vec![false;usize::from(p.offer.counts[1-role])]; self.keys=Some(p.keys); self.epochs.push(Epoch {offer:p.offer,reply,next:0,seen}); }
+}
+pub struct MobileStatus { pub phase:String,pub role:u8,pub remaining:u64 }
+pub struct PairingUpdate {pub received:u32,pub total:u32,pub frames:Vec<Vec<u8>>,pub complete:bool}
+pub struct SessionMaterial {pub keys:LocalKeys,pub descriptor:Descriptor,pub role:u8,pub remote_peer:[u8;32],pub commitment:[u8;32]}
+pub struct MobileConversation {store:Arc<dyn SecureStorage>,state:State,fingerprint:[u8;32],poisoned:bool,scanner:optical::Scanner}
+impl MobileConversation {
+    pub fn create(store:Arc<dyn SecureStorage>)->Result<Self> {
+        if !store.load()?.is_empty() {return Err(Error::Storage)}
+        let state=State::default(); let bytes=serde_json::to_vec(&state).map_err(|_|Error::Storage)?; store.commit(&bytes)?;
+        Ok(Self {store,state,fingerprint:hash(&bytes),poisoned:false,scanner:Default::default()})
+    }
+    pub fn resume(store:Arc<dyn SecureStorage>)->Result<Self> {
+        let bytes=store.load()?; if bytes.is_empty() || bytes.len()>MAX_STATE {return Err(Error::Storage)}
+        let state:State=serde_json::from_slice(&bytes).map_err(|_|Error::Storage)?; if !state.valid() {return Err(Error::Storage)}
+        Ok(Self {store,state,fingerprint:hash(&bytes),poisoned:false,scanner:Default::default()})
+    }
+    fn transact<T>(&mut self,f:impl FnOnce(&mut State)->Result<T>)->Result<T> {
+        if self.poisoned {return Err(Error::Storage)}
+        let bytes=match self.store.load() {Ok(b)=>b,Err(e)=>{self.poisoned=true;return Err(e)}};
+        if bytes.len()>MAX_STATE || hash(&bytes)!=self.fingerprint {self.poisoned=true;return Err(Error::Storage)}
+        let mut next=self.state.clone(); let output=f(&mut next)?; next.revision=next.revision.checked_add(1).ok_or(Error::Limit)?;
+        if !next.valid() {self.poisoned=true;return Err(Error::Storage)}
+        let bytes=serde_json::to_vec(&next).map_err(|_|Error::Storage)?; if bytes.len()>MAX_STATE {return Err(Error::Limit)}
+        if let Err(e)=self.store.commit(&bytes) {self.poisoned=true;return Err(e)}
+        self.fingerprint=hash(&bytes); self.state=next; Ok(output)
+    }
+    pub fn status(&self)->Result<MobileStatus> {
+        if self.poisoned {return Err(Error::Storage)}
+        let phase=if self.state.deleted {"deleted"}else if let Some(p)=&self.state.pending {if p.reply.is_some(){"display_reply"}else{"display_offer"}}else if self.state.epochs.is_empty(){"unpaired"}else{"confirmed"};
+        let role=self.state.role.unwrap_or(0); let remaining=self.state.epochs.iter().map(|e|u64::from(e.offer.counts[role as usize]-e.next)).sum();
+        Ok(MobileStatus {phase:phase.into(),role,remaining})
+    }
+    pub fn begin_pairing(&mut self,alice:u16,bob:u16)->Result<Vec<Vec<u8>>> {
+        let size=material_size([alice,bob])?;
+        self.transact(|s| {
+            if s.deleted || s.pending.is_some() || s.role==Some(1) {return Err(Error::Pending)}
+            if s.epochs.len()>=32 {return Err(Error::Limit)}
+            let keys=LocalKeys::generate().map_err(|_|Error::Random)?; let mut material=vec![0;size]; getrandom::fill(&mut material).map_err(|_|Error::Random)?;
+            let mut o=Offer {id:rnd()?,generation:1,nonce:rnd()?,counts:[alice,bob],control:rnd()?,alice_relay:keys.relay_public(),alice_peer:keys.peer_public(),previous:[0;32],material,auth:[0;32]};
+            if let Some(prev)=s.epochs.last() {o.id=prev.offer.id;o.generation=prev.offer.generation+1;o.previous=prev.commitment();o.auth=crypto::tag(&prev.offer.control,&domain(b"Phemeral/replenish/v1\0",&o.unsigned()));}
+            s.role=Some(0);s.pending=Some(Pending {offer:o,keys,reply:None});Ok(())
+        })?; self.pairing_frames()
+    }
+    pub fn pairing_frames(&self)->Result<Vec<Vec<u8>>> {
+        if self.poisoned || self.state.deleted {return Err(Error::Storage)}
+        let bytes=if let Some(p)=&self.state.pending {if let Some(r)=&p.reply {r.encode()}else{p.offer.encode()}}else if self.state.role==Some(0) {let e=self.state.epochs.last().ok_or(Error::NotPaired)?;e.reply.final_packet(&e.offer)}else{return Ok(vec![])};
+        optical::split(&bytes).ok_or(Error::Limit)
+    }
+    pub fn reset_scanner(&mut self) {self.scanner=Default::default()}
+    pub fn scan(&mut self,frame:&[u8])->Result<PairingUpdate> {
+        if self.poisoned || self.state.deleted {return Err(Error::Storage)}
+        match self.scanner.accept(frame).map_err(|_|Error::Rejected)? {
+            Scan::Pending {received,total}=>Ok(PairingUpdate {received:received as u32,total:total as u32,frames:vec![],complete:false}),
+            Scan::Complete(bytes)=>{
+                if bytes.len()<5 || &bytes[..4]!=b"PHO1" {return Err(Error::Rejected)}
+                let complete=self.transact(|s|match bytes[4] {
+                    0=>{
+                        if s.role==Some(0) || s.epochs.len()>=32 {return Err(Error::Rejected)}
+                        let offer=Offer::parse(&bytes)?;
+                        if !offer.valid_after(s.epochs.last()) {return Err(Error::Rejected)}
+                        if let Some(p)=&s.pending {if p.offer.encode()!=bytes {return Err(Error::Pending)} return Ok(false)}
+                        let keys=LocalKeys::generate().map_err(|_|Error::Random)?;
+                        let mut reply=Reply {offer_hash:hash(&bytes),challenge:rnd()?,bob_relay:keys.relay_public(),bob_peer:keys.peer_public(),auth:[0;32]};reply.auth=crypto::tag(&offer.control,&reply.transcript(&offer));
+                        s.role=Some(1);s.pending=Some(Pending {offer,keys,reply:Some(reply)});Ok(false)
+                    }
+                    1=>{
+                        if s.role!=Some(0) {return Err(Error::Rejected)}
+                        let reply=Reply::parse(&bytes)?;
+                        if s.pending.is_none() {return if s.epochs.last().is_some_and(|e|e.reply.encode()==bytes){Ok(true)}else{Err(Error::Rejected)}}
+                        let p=s.pending.take().ok_or(Error::Rejected)?;if !reply.valid(&p.offer){return Err(Error::Rejected)}s.append(p,reply);Ok(true)
+                    }
+                    2=>{
+                        if s.role!=Some(1) {return Err(Error::Rejected)}
+                        if s.pending.is_none() {return if s.epochs.last().is_some_and(|e|e.reply.final_packet(&e.offer)==bytes){Ok(true)}else{Err(Error::Rejected)}}
+                        let p=s.pending.take().ok_or(Error::Rejected)?;let reply=p.reply.clone().ok_or(Error::Rejected)?;
+                        if reply.final_packet(&p.offer)!=bytes {return Err(Error::Rejected)}s.append(p,reply);Ok(true)
+                    }
+                    _=>Err(Error::Rejected),
+                })?;
+                Ok(PairingUpdate {received:0,total:0,frames:self.pairing_frames()?,complete})
+            }
+        }
+    }
+    pub fn session_material(&self)->Result<SessionMaterial> {
+        if self.poisoned {return Err(Error::Storage)}
+        if self.state.deleted || self.state.pending.is_some() {return Err(Error::Pending)}
+        let e=self.state.epochs.last().ok_or(Error::NotPaired)?;let role=self.state.role.ok_or(Error::NotPaired)?;
+        Ok(SessionMaterial {keys:self.state.keys.clone().ok_or(Error::Storage)?,descriptor:Descriptor {nonce:e.offer.nonce,epoch:e.offer.generation,keys:[e.offer.alice_relay,e.reply.bob_relay]},role,remote_peer:if role==0 {e.reply.bob_peer}else{e.offer.alice_peer},commitment:e.commitment()})
+    }
+    /// Caller must enforce fresh authenticated peer readiness before invoking this.
+    pub fn prepare(&mut self,text:&str)->Result<Vec<u8>> {
+        let frame=wire::encode(text).ok_or(Error::Invalid)?;
+        self.transact(|s| {
+            if s.deleted || s.pending.is_some() {return Err(Error::Pending)}
+            let role=s.role.ok_or(Error::NotPaired)? as usize;let e=s.epochs.iter_mut().find(|e|e.next<e.offer.counts[role]).ok_or(Error::Exhausted)?;
+            let index=e.next;e.next+=1;
+            let header=Header {id:e.offer.id,generation:e.offer.generation,to_alice:role==1,index};Ok(crypto::seal(header,e.slot(role==1,index)?,frame))
+        })
+    }
+    pub fn open(&mut self,bytes:&[u8])->Result<String> {
+        let h=Header::parse(bytes).ok_or(Error::Rejected)?;
+        self.transact(|s| {
+            if s.deleted || s.pending.is_some() {return Err(Error::Pending)}
+            let role=s.role.ok_or(Error::NotPaired)?;if h.to_alice==(role==1) {return Err(Error::Rejected)}
+            let e=s.epochs.iter_mut().find(|e|e.offer.id==h.id && e.offer.generation==h.generation).ok_or(Error::Rejected)?;
+            let index=usize::from(h.index);if e.seen.get(index)!=Some(&false) {return Err(Error::Rejected)}
+            let text=crypto::open(e.slot(h.to_alice,h.index)?,bytes).ok_or(Error::Rejected)?;e.seen[index]=true;Ok(text)
+        })
+    }
+    pub fn delete(&mut self)->Result<()> {self.transact(|s|{let revision=s.revision;*s=State {deleted:true,revision,..Default::default()};Ok(())})?;self.reset_scanner();Ok(())}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    #[derive(Default)]struct Memory {bytes:Mutex<Vec<u8>>,fault:Mutex<u8>}
+    impl SecureStorage for Memory {
+        fn load(&self)->Result<Vec<u8>>{Ok(self.bytes.lock().unwrap().clone())}
+        fn commit(&self,b:&[u8])->Result<()>{let fault=*self.fault.lock().unwrap();if fault==1{return Err(Error::Storage)}*self.bytes.lock().unwrap()=b.to_vec();if fault==2{return Err(Error::Storage)}Ok(())}
+    }
+    fn pair()->(MobileConversation,MobileConversation,Arc<Memory>,Arc<Memory>){
+        let sa=Arc::new(Memory::default());let sb=Arc::new(Memory::default());let mut a=MobileConversation::create(sa.clone()).unwrap();let mut b=MobileConversation::create(sb.clone()).unwrap();transfer(&mut a,&mut b);(a,b,sa,sb)
+    }
+    fn scan_all(target:&mut MobileConversation,frames:Vec<Vec<u8>>)->PairingUpdate {let mut last=None;for f in frames{last=Some(target.scan(&f).unwrap())}last.unwrap()}
+    fn transfer(a:&mut MobileConversation,b:&mut MobileConversation){let frames=a.begin_pairing(2,1).unwrap();let reply=scan_all(b,frames).frames;assert!(b.session_material().is_err());let final_frames=scan_all(a,reply).frames;assert!(b.session_material().is_err());assert!(scan_all(b,final_frames).complete);}
+    #[test]fn message_accounting_survives_rotation_and_resume(){let(mut a,mut b,sa,sb)=pair();let first=a.prepare("first").unwrap();assert_eq!(b.open(&first).unwrap(),"first");assert_eq!(b.open(&first),Err(Error::Rejected));transfer(&mut a,&mut b);assert_eq!(a.status().unwrap().remaining,3);let old=a.prepare("old unused slot").unwrap();assert_eq!(Header::parse(&old).unwrap().generation,1);assert_eq!(b.open(&old).unwrap(),"old unused slot");drop(a);drop(b);let mut a=MobileConversation::resume(sa).unwrap();let mut b=MobileConversation::resume(sb).unwrap();assert_eq!(a.status().unwrap().remaining,2);assert_eq!(b.open(&a.prepare("new generation").unwrap()).unwrap(),"new generation");}
+    #[test]fn durable_barriers_poison_ambiguous_instances_and_never_refund(){let(mut a,mut b,sa,sb)=pair();*sa.fault.lock().unwrap()=1;assert_eq!(a.prepare("not released"),Err(Error::Storage));assert!(a.status().is_err());*sa.fault.lock().unwrap()=0;let mut a=MobileConversation::resume(sa.clone()).unwrap();assert_eq!(a.status().unwrap().remaining,2);*sa.fault.lock().unwrap()=2;assert_eq!(a.prepare("burned"),Err(Error::Storage));*sa.fault.lock().unwrap()=0;let mut a=MobileConversation::resume(sa).unwrap();assert_eq!(a.status().unwrap().remaining,1);let frame=a.prepare("receive barrier").unwrap();*sb.fault.lock().unwrap()=2;assert_eq!(b.open(&frame),Err(Error::Storage));*sb.fault.lock().unwrap()=0;let mut b=MobileConversation::resume(sb).unwrap();assert_eq!(b.open(&frame),Err(Error::Rejected));}
+    #[test]fn stale_handles_tombstones_and_corruption_fail_closed(){let(mut a,_,sa,_)=pair();let mut stale=MobileConversation::resume(sa.clone()).unwrap();a.prepare("spend").unwrap();assert_eq!(stale.prepare("reuse"),Err(Error::Storage));a.delete().unwrap();assert!(MobileConversation::resume(sa.clone()).unwrap().session_material().is_err());assert!(MobileConversation::create(sa.clone()).is_err());sa.bytes.lock().unwrap().truncate(4);assert!(MobileConversation::resume(sa).is_err());}
+    #[test]fn optical_retries_are_idempotent_and_pending_blocks_chat(){let(mut a,mut b,_,sb)=pair();let original=a.begin_pairing(1,1).unwrap();let reply=scan_all(&mut b,original.clone()).frames;let mut b=MobileConversation::resume(sb).unwrap();assert_eq!(reply,b.pairing_frames().unwrap());let final_frames=scan_all(&mut a,reply.clone()).frames;assert_eq!(final_frames,scan_all(&mut a,reply).frames);assert!(b.prepare("pending").is_err());scan_all(&mut b,final_frames.clone());scan_all(&mut b,final_frames);assert_eq!(b.status().unwrap().remaining,2);assert!(scan_all_rejected(&mut b,original));}
+    fn scan_all_rejected(target:&mut MobileConversation,frames:Vec<Vec<u8>>)->bool {frames.iter().any(|f|target.scan(f).is_err())}
+}

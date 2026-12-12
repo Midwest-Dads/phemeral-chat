@@ -1,0 +1,95 @@
+//! Native serialized authority. Foreign UI never implements cryptography/readiness.
+use phemeral_core::mobile::{MobileConversation, SecureStorage};
+use phemeral_session::{AuthClient, PeerSession, FORWARD, REGISTERED, PRESENCE, OFFLINE};
+use std::{sync::{Arc, Mutex, MutexGuard},time::{Duration,Instant}};
+#[derive(Debug,uniffi::Error)]
+pub enum MobileError { Storage, Invalid, Unavailable }
+impl std::fmt::Display for MobileError {fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str(match self {Self::Storage=>"Protected state unavailable; do not reset",Self::Invalid=>"Operation rejected",Self::Unavailable=>"Session unavailable"})}}
+impl std::error::Error for MobileError {}
+impl From<phemeral_core::Error> for MobileError {fn from(e:phemeral_core::Error)->Self{if e==phemeral_core::Error::Storage {Self::Storage}else{Self::Invalid}}}
+impl From<phemeral_session::Invalid> for MobileError {fn from(_:phemeral_session::Invalid)->Self{Self::Invalid}}
+type Result<T>=std::result::Result<T,MobileError>;
+#[uniffi::export(with_foreign)]
+pub trait MobileStorage:Send+Sync {fn load(&self)->Result<Vec<u8>>;fn commit(&self,bytes:Vec<u8>)->Result<()>;}
+struct Storage(Arc<dyn MobileStorage>);
+impl SecureStorage for Storage {
+ fn load(&self)->phemeral_core::Result<Vec<u8>>{self.0.load().map_err(|_|phemeral_core::Error::Storage)}
+ fn commit(&self,b:&[u8])->phemeral_core::Result<()>{self.0.commit(b.to_vec()).map_err(|_|phemeral_core::Error::Storage)}
+}
+#[derive(uniffi::Record)]
+pub struct MobileStatus {pub phase:String,pub role:u8,pub remaining:u64,pub peer_ready:bool,pub network_generation:u64}
+#[derive(uniffi::Record)]
+pub struct PairingUpdate {pub received:u32,pub total:u32,pub frames:Vec<Vec<u8>>,pub complete:bool}
+#[derive(uniffi::Record)]
+pub struct NetworkStart {pub generation:u64,pub packet:Vec<u8>}
+#[derive(uniffi::Record)]
+pub struct NetworkUpdate {pub outbound:Vec<Vec<u8>>,pub received:Vec<String>,pub peer_ready:bool}
+struct Network {generation:u64,auth:AuthClient,peer:Option<PeerSession>,registered:bool,online:bool,started:Instant,peer_started:Instant}
+struct Inner {conversation:MobileConversation,network:Option<Network>,generation:u64}
+#[derive(uniffi::Object)]
+pub struct MobileClient {inner:Mutex<Inner>}
+impl MobileClient {
+ fn lock(&self)->Result<MutexGuard<'_,Inner>>{self.inner.try_lock().map_err(|_|MobileError::Unavailable)}
+ fn from_conversation(conversation:MobileConversation)->Arc<Self>{Arc::new(Self{inner:Mutex::new(Inner{conversation,network:None,generation:0})})}
+}
+#[uniffi::export]
+impl MobileClient {
+ #[uniffi::constructor]
+ pub fn create(storage:Arc<dyn MobileStorage>)->Result<Arc<Self>>{Ok(Self::from_conversation(MobileConversation::create(Arc::new(Storage(storage)))?))}
+ #[uniffi::constructor]
+ pub fn resume(storage:Arc<dyn MobileStorage>)->Result<Arc<Self>>{Ok(Self::from_conversation(MobileConversation::resume(Arc::new(Storage(storage)))?))}
+ pub fn status(&self)->Result<MobileStatus>{let i=self.lock()?;let s=i.conversation.status()?;Ok(MobileStatus{phase:s.phase,role:s.role,remaining:s.remaining,peer_ready:i.network.as_ref().and_then(|n|n.peer.as_ref()).is_some_and(PeerSession::ready),network_generation:i.generation})}
+ pub fn begin_pairing(&self,alice:u16,bob:u16)->Result<Vec<Vec<u8>>>{let mut i=self.lock()?;i.network=None;Ok(i.conversation.begin_pairing(alice,bob)?)}
+ pub fn pairing_frames(&self)->Result<Vec<Vec<u8>>>{Ok(self.lock()?.conversation.pairing_frames()?)}
+ pub fn scan(&self,frame:Vec<u8>)->Result<PairingUpdate>{let mut i=self.lock()?;i.network=None;let p=i.conversation.scan(&frame)?;Ok(PairingUpdate{received:p.received,total:p.total,frames:p.frames,complete:p.complete})}
+ pub fn reset_scanner(&self)->Result<()>{self.lock()?.conversation.reset_scanner();Ok(())}
+ pub fn delete_relationship(&self)->Result<()>{let mut i=self.lock()?;i.network=None;i.conversation.delete()?;Ok(())}
+ /// Call only after opening the intended WSS endpoint. Capture generation in every callback.
+ pub fn connect_relay(&self,origin:String)->Result<NetworkStart>{
+  let mut i=self.lock()?;i.network=None;let m=i.conversation.session_material()?;
+  let(auth,packet)=AuthClient::start(&m.keys,&m.descriptor,m.role,&origin)?;i.generation=i.generation.checked_add(1).ok_or(MobileError::Unavailable)?;let generation=i.generation;
+  i.network=Some(Network{generation,auth,peer:None,registered:false,online:false,started:Instant::now(),peer_started:Instant::now()});Ok(NetworkStart{generation,packet})
+ }
+ pub fn network_closed(&self,generation:u64)->Result<()>{let mut i=self.lock()?;if i.network.as_ref().is_some_and(|n|n.generation==generation){i.network=None;}Ok(())}
+ pub fn relay_message(&self,generation:u64,packet:Vec<u8>)->Result<NetworkUpdate>{
+  let mut i=self.lock()?;
+  if !i.network.as_ref().is_some_and(|n|n.generation==generation){return Err(MobileError::Unavailable)}
+  let mut n=i.network.take().ok_or(MobileError::Unavailable)?;
+  let output=process(&mut i.conversation,&mut n,&packet)?;i.network=Some(n);Ok(output)
+ }
+ pub fn prepare_message(&self,generation:u64,text:String)->Result<Vec<u8>>{
+  let mut i=self.lock()?;
+  if !i.network.as_ref().is_some_and(|n|n.generation==generation && n.registered && n.peer.as_ref().is_some_and(PeerSession::ready)){return Err(MobileError::Unavailable)}
+  let mut n=i.network.take().ok_or(MobileError::Unavailable)?;
+  // A failed encryption/network step after this commit burns the slot, never refunds it.
+  let envelope=i.conversation.prepare(&text)?;let p=n.peer.as_mut().ok_or(MobileError::Unavailable)?.send(&envelope)?;let packet=wrap(&mut n,p)?;i.network=Some(n);Ok(packet)
+ }
+ pub fn tick(&self,generation:u64)->Result<NetworkUpdate>{
+  let mut i=self.lock()?;if !i.network.as_ref().is_some_and(|n|n.generation==generation){return Err(MobileError::Unavailable)}
+  let mut n=i.network.take().ok_or(MobileError::Unavailable)?;
+  if (!n.registered && n.started.elapsed()>Duration::from_secs(5)) || (n.online && !n.peer.as_ref().is_some_and(PeerSession::ready) && n.peer_started.elapsed()>Duration::from_secs(20)){return Err(MobileError::Unavailable)}
+  let mut outbound=Vec::new();if let Some(p)=n.peer.as_mut().map(PeerSession::tick).transpose()?.flatten(){outbound.push(wrap(&mut n,p)?)}
+  let peer_ready=n.peer.as_ref().is_some_and(PeerSession::ready);i.network=Some(n);Ok(NetworkUpdate{outbound,received:vec![],peer_ready})
+ }
+}
+fn wrap(n:&mut Network,p:Vec<u8>)->Result<Vec<u8>>{let mut b=vec![FORWARD];b.extend(p);Ok(n.auth.seal(&b)?)}
+fn process(c:&mut MobileConversation,n:&mut Network,packet:&[u8])->Result<NetworkUpdate>{
+ let mut outbound=Vec::new();let mut received=Vec::new();
+ if !n.auth.authenticated(){outbound.push(n.auth.respond(packet)?);return Ok(NetworkUpdate{outbound,received,peer_ready:false})}
+ let plain=n.auth.open(packet)?;
+ match plain.as_slice(){
+  [kind,online] if (*kind==REGISTERED && !n.registered)||(*kind==PRESENCE && n.registered)=>{
+   if *online>1 || (*kind==PRESENCE && n.online==(*online==1)){return Err(MobileError::Invalid)}
+   n.registered=true;n.online=*online==1;n.peer=None;
+   if n.online {let m=c.session_material()?;let mut peer=PeerSession::new(&m.keys,&m.descriptor,m.role,m.remote_peer,m.commitment)?;if m.role==0 {outbound.push(wrap(n,peer.start()?)?)}n.peer=Some(peer);n.peer_started=Instant::now();}
+  }
+  [OFFLINE] if n.registered=>{n.online=false;n.peer=None;}
+  [FORWARD,bytes @ ..] if n.registered && n.online=>{
+   let update=n.peer.as_mut().ok_or(MobileError::Unavailable)?.receive(bytes)?;
+   for p in update.outbound {outbound.push(wrap(n,p)?)}
+   if let Some(data)=update.data {received.push(c.open(&data)?)}
+  }
+  _=>return Err(MobileError::Invalid),
+ }
+ Ok(NetworkUpdate{outbound,received,peer_ready:n.peer.as_ref().is_some_and(PeerSession::ready)})
+}
