@@ -1,4 +1,4 @@
-//! Online-only synthetic v0 relay. Never pass endpoint cryptographic secrets here.
+//! Online-only authenticated relay candidate. See qualification gates in production-protocol.md.
 use axum::{
     Router,
     extract::{
@@ -10,8 +10,7 @@ use axum::{
     routing::get,
 };
 use futures_util::StreamExt;
-use phemeral_protocol::{Header, Id, WIRE};
-use sha2::{Digest, Sha256};
+use phemeral_session::{AuthServer, Channel, Descriptor, FORWARD, MAX_PACKET, canonical_origin};
 use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr},
@@ -21,14 +20,13 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use subtle::ConstantTimeEq;
 use tokio::{
     net::TcpListener,
-    sync::{mpsc, watch},
+    sync::{Semaphore, mpsc, watch},
     time::{interval_at, timeout},
 };
 
-pub const REGISTER_LEN: usize = 85;
+pub const REGISTER_LEN: usize = phemeral_session::HELLO_LEN;
 pub const REGISTERED: u8 = 0x80;
 pub const PRESENCE: u8 = 0x81;
 pub const OFFLINE: u8 = 0x82;
@@ -36,6 +34,8 @@ pub const OFFLINE: u8 = 0x82;
 /// Fixed limits, not remotely controlled. Shorter timings are used only by tests.
 #[derive(Clone)]
 pub struct Config {
+    pub origin: String,
+    pub max_handshakes: usize,
     pub max_connections: usize,
     pub per_ip_connections: usize,
     pub max_ip_buckets: usize,
@@ -52,6 +52,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            origin: "wss://relay.phemeralchat.com".into(),
+            max_handshakes: 16,
             max_connections: 256,
             per_ip_connections: 32,
             max_ip_buckets: 1024,
@@ -79,15 +81,14 @@ struct Admission {
 }
 #[derive(Clone)]
 struct Peer {
-    own_hash: [u8; 32],
-    expected: [u8; 32],
     outgoing: mpsc::Sender<Vec<u8>>,
     cancel: watch::Sender<bool>,
 }
 #[derive(Default)]
-struct Routes(HashMap<Id, [Option<Peer>; 2]>);
+struct Routes(HashMap<[u8; 32], [Option<Peer>; 2]>);
 struct Inner {
     config: Config,
+    handshakes: Semaphore,
     ready: AtomicBool,
     shutdown: watch::Sender<bool>,
     drained: tokio::sync::Notify,
@@ -110,9 +111,11 @@ pub struct Stats {
 pub struct Relay(Arc<Inner>);
 impl Relay {
     pub fn new(config: Config) -> Self {
-        assert!(config.queue_size > 0 && config.max_connections > 0);
+        assert!(config.queue_size > 0 && config.max_connections > 0 && config.max_handshakes > 0);
+        assert!(canonical_origin(&config.origin).is_ok());
         assert!(!config.heartbeat.is_zero() && config.pong_timeout > config.heartbeat);
         Self(Arc::new(Inner {
+            handshakes: Semaphore::new(config.max_handshakes),
             config,
             ready: AtomicBool::new(true),
             shutdown: watch::channel(false).0,
@@ -191,31 +194,27 @@ impl Relay {
             ip,
         })
     }
-    fn register(&self, bytes: &[u8], peer: Peer) -> Result<Registration, ()> {
-        if !self.is_ready()
-            || bytes.len() != REGISTER_LEN
-            || &bytes[..4] != b"PHR0"
-            || bytes[20] > 1
-        {
+    // Only called after a complete proof-of-possession handshake.
+    fn register(
+        &self,
+        descriptor: &Descriptor,
+        role: usize,
+        peer: Peer,
+    ) -> Result<Registration, ()> {
+        if !self.is_ready() || !descriptor.valid() || role > 1 {
             return Err(());
         }
-        let id: Id = bytes[4..20].try_into().map_err(|_| ())?;
-        let role = bytes[20] as usize;
+        let id = descriptor.route();
         let mut routes = self.0.routes.lock().unwrap();
         let pair = routes.0.entry(id).or_default();
         if pair[role].is_some() {
             return Err(());
         }
-        if let Some(other) = &pair[1 - role] {
-            if !bool::from(
-                peer.own_hash.ct_eq(&other.expected) & peer.expected.ct_eq(&other.own_hash),
-            ) {
-                return Err(());
-            }
-            if other.outgoing.try_send(vec![PRESENCE, 1]).is_err() {
-                other.cancel.send_replace(true);
-                return Err(());
-            }
+        if let Some(other) = &pair[1 - role]
+            && other.outgoing.try_send(vec![PRESENCE, 1]).is_err()
+        {
+            other.cancel.send_replace(true);
+            return Err(());
         }
         let online = pair[1 - role].is_some();
         // The new queue is empty; registration always precedes its first presence/data event.
@@ -246,13 +245,12 @@ impl Drop for Lease {
 }
 struct Registration {
     relay: Relay,
-    id: Id,
+    id: [u8; 32],
     role: usize,
 }
 impl Registration {
     fn forward(&self, bytes: Vec<u8>) -> Result<(), ()> {
-        let h = Header::parse(&bytes).ok_or(())?;
-        if h.id != self.id || h.to_alice != (self.role == 1) {
+        if !(3..=513).contains(&bytes.len()) || bytes[0] != FORWARD || !matches!(bytes[1], 1..=3) {
             return Err(());
         }
         let routes = self.relay.0.routes.lock().unwrap();
@@ -302,16 +300,38 @@ async fn upgrade(
             return s.into_response();
         }
     };
-    ws.max_message_size(WIRE)
-        .max_frame_size(WIRE)
+    ws.max_message_size(MAX_PACKET)
+        .max_frame_size(MAX_PACKET)
         .read_buffer_size(512)
         .write_buffer_size(0)
-        .max_write_buffer_size(1024)
+        .max_write_buffer_size(2048)
         .on_upgrade(move |socket| connection(relay, socket, lease))
         .into_response()
 }
 async fn send(socket: &mut WebSocket, message: Message, limit: Duration) -> bool {
     matches!(timeout(limit, socket.send(message)).await, Ok(Ok(())))
+}
+async fn authenticate(
+    socket: &mut WebSocket,
+    config: &Config,
+) -> Option<(Descriptor, u8, Channel)> {
+    let Message::Binary(hello) = socket.next().await?.ok()? else {
+        return None;
+    };
+    let (server, response) = AuthServer::begin(&hello, &config.origin).ok()?;
+    if !send(
+        socket,
+        Message::Binary(response.into()),
+        config.write_timeout,
+    )
+    .await
+    {
+        return None;
+    }
+    let Message::Binary(proof) = socket.next().await?.ok()? else {
+        return None;
+    };
+    server.finish(&proof).ok()
 }
 async fn connection(relay: Relay, mut socket: WebSocket, _lease: Lease) {
     let config = &relay.0.config;
@@ -319,29 +339,30 @@ async fn connection(relay: Relay, mut socket: WebSocket, _lease: Lease) {
     if *shutdown.borrow() {
         return;
     }
-    let first = tokio::select! {
+    let Ok(permit) = relay.0.handshakes.try_acquire() else {
+        return;
+    };
+    let authenticated = tokio::select! {
         biased;
         _ = shutdown.changed() => return,
-        value = timeout(config.registration_timeout, socket.next()) => value,
+        value = timeout(config.registration_timeout, authenticate(&mut socket, config)) => value.ok().flatten(),
+    };
+    drop(permit);
+    let Some((descriptor, role, mut channel)) = authenticated else {
+        relay
+            .0
+            .rejected_registrations
+            .fetch_add(1, Ordering::Relaxed);
+        let _ = send(&mut socket, Message::Close(None), config.write_timeout).await;
+        return;
     };
     let (tx, mut rx) = mpsc::channel(config.queue_size);
     let (cancel, mut cancelled) = watch::channel(false);
-    let registration = if let Ok(Some(Ok(Message::Binary(bytes)))) = first {
-        if bytes.len() != REGISTER_LEN {
-            None
-        } else {
-            let peer = Peer {
-                own_hash: Sha256::digest(&bytes[21..53]).into(),
-                expected: bytes[53..85].try_into().unwrap(),
-                outgoing: tx,
-                cancel,
-            };
-            relay.register(&bytes, peer).ok()
-        }
-    } else {
-        None
+    let peer = Peer {
+        outgoing: tx,
+        cancel,
     };
-    let Some(registration) = registration else {
+    let Some(registration) = relay.register(&descriptor, role as usize, peer).ok() else {
         relay
             .0
             .rejected_registrations
@@ -378,7 +399,8 @@ async fn connection(relay: Relay, mut socket: WebSocket, _lease: Lease) {
                 if bytes.len() == 2 && matches!(bytes[0], REGISTERED | PRESENCE) {
                     waiting_since = if bytes[1] == 0 { Some(Instant::now()) } else { None };
                 }
-                if !send(&mut socket, Message::Binary(bytes.into()), config.write_timeout).await { break; }
+                let Ok(packet) = channel.seal(&bytes) else { break; };
+                if !send(&mut socket, Message::Binary(packet.into()), config.write_timeout).await { break; }
             }
             message = socket.next() => {
                 if window.elapsed() >= Duration::from_secs(1) { window = Instant::now(); frames = 0; }
@@ -388,9 +410,11 @@ async fn connection(relay: Relay, mut socket: WebSocket, _lease: Lease) {
                     break;
                 }
                 match message {
-                    Some(Ok(Message::Binary(bytes))) => if registration.forward(bytes.to_vec()).is_err() {
-                        relay.0.rejected_frames.fetch_add(1, Ordering::Relaxed);
-                        break;
+                    Some(Ok(Message::Binary(bytes))) => {
+                        if channel.open(&bytes).map_err(|_| ()).and_then(|plain| registration.forward(plain)).is_err() {
+                            relay.0.rejected_frames.fetch_add(1, Ordering::Relaxed);
+                            break;
+                        }
                     },
                     Some(Ok(Message::Pong(bytes))) if bytes.as_ref() == [0] => { last_pong = Instant::now(); },
                     Some(Ok(Message::Ping(_))) => {}, // tungstenite automatically queues the bounded pong.
@@ -441,43 +465,38 @@ pub async fn serve(listener: TcpListener, relay: Relay) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn peer(token: u8, expected: u8, size: usize) -> (Peer, mpsc::Receiver<Vec<u8>>) {
+    fn peer(size: usize) -> (Peer, mpsc::Receiver<Vec<u8>>) {
         let (outgoing, rx) = mpsc::channel(size);
         (
             Peer {
-                own_hash: Sha256::digest([token; 32]).into(),
-                expected: Sha256::digest([expected; 32]).into(),
                 outgoing,
                 cancel: watch::channel(false).0,
             },
             rx,
         )
     }
-    fn bytes(role: u8) -> Vec<u8> {
-        let mut b = b"PHR0".to_vec();
-        b.extend([1; 16]);
-        b.push(role);
-        b.extend([role + 2; 32]);
-        b.extend(Sha256::digest([3 - role; 32]));
-        b
+    fn descriptor() -> Descriptor {
+        use phemeral_session::{LocalKeys, random};
+        Descriptor {
+            nonce: random().unwrap(),
+            epoch: 1,
+            keys: [
+                LocalKeys::generate().unwrap().relay_public(),
+                LocalKeys::generate().unwrap().relay_public(),
+            ],
+        }
     }
     #[test]
     fn bounded_queue_cancels_slow_peer_and_cleanup_is_complete() {
         let r = Relay::new(Config::default());
-        let (p0, mut rx0) = peer(2, 3, 2);
-        let a = r.register(&bytes(0), p0).unwrap();
+        let d = descriptor();
+        let (p0, mut rx0) = peer(2);
+        let a = r.register(&d, 0, p0).unwrap();
         rx0.try_recv().unwrap();
-        let (p1, _rx1) = peer(3, 2, 1);
+        let (p1, _rx1) = peer(1);
         let cancelled = p1.cancel.subscribe();
-        let b = r.register(&bytes(1), p1).unwrap();
-        let mut w = Header {
-            id: [1; 16],
-            generation: 1,
-            to_alice: false,
-            index: 0,
-        }
-        .encode();
-        w.resize(WIRE, 0);
+        let b = r.register(&d, 1, p1).unwrap();
+        let w = vec![FORWARD, 3, 0];
         assert!(a.forward(w).is_err()); // B's single slot contains REGISTERED.
         assert!(*cancelled.borrow());
         drop(a);

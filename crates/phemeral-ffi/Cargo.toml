@@ -12,6 +12,8 @@ bindgen = ["uniffi/cli"]
 
 [dependencies]
 phemeral-crypto = { path = "../phemeral-crypto" }
+phemeral-core = { path = "../phemeral-core", default-features = false }
+phemeral-session = { path = "../phemeral-session" }
 uniffi = "=0.29.4"
 
 [[bin]]

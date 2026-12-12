@@ -1,5 +1,10 @@
 # Android security foundations and remaining gates
 
+> Historical foundation checks below do not qualify the new application candidate.
+> The Rust mobile authority now implements real bounded pairing/pad state; Android integration
+> is being completed and must pass the [current acceptance matrix](production-acceptance.md),
+> including physical-device tests and independent professional review.
+
 ## First APK is a shell, not a messenger
 
 No real pad or pairing material is created. The mobile FFI exposes only a read-only synthetic

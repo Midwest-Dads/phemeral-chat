@@ -1,0 +1,79 @@
+name: Production application candidate
+on:
+  push:
+    branches: ['production/**']
+permissions:
+  contents: read
+jobs:
+  rust:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    env:
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.91.1 --profile minimal --component rustfmt,clippy
+      - name: Resolve additions without updating existing locked packages
+        if: github.ref != 'refs/heads/production/qualification'
+        run: cargo metadata --format-version 1 > /dev/null
+      - name: Require exact committed lockfile and formatting for qualification
+        if: github.ref == 'refs/heads/production/qualification'
+        run: |
+          cargo metadata --locked --format-version 1 > /dev/null
+          cargo fmt --all --check
+          git diff --exit-code
+      - name: Format candidate and preserve exact generated patch
+        if: always()
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/production/qualification ]]; then cargo fmt --all; fi
+          git diff --binary > production-generated.patch
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: production-generated
+          path: production-generated.patch
+          retention-days: 7
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --workspace --all-features -- --test-threads=1
+        if: always()
+  container:
+    if: github.ref == 'refs/heads/production/qualification'
+    uses: ./.github/workflows/relay-build.yml
+    with:
+      source_sha: ${{ github.sha }}
+      upload_image: true
+  advisories:
+    if: github.ref == 'refs/heads/production/qualification'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 25
+    env:
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.91.1 --profile minimal
+      - run: cargo install --locked --version 0.23.0 cargo-audit --root "$RUNNER_TEMP/audit-tool"
+      - name: Audit exact lockfile against fresh RustSec database
+        run: '"$RUNNER_TEMP/audit-tool/bin/cargo-audit" audit --db "$RUNNER_TEMP/advisory-db" --json > rustsec-audit.json'
+      - name: Dependency and feature inventory
+        if: always()
+        run: |
+          cargo metadata --locked --format-version 1 > dependency-inventory.json
+          cargo tree --locked -p phemeral-session -e features > session-features.txt
+          cargo tree --locked -p phemeral-ffi -e features > mobile-features.txt
+          if grep -q 'phemeral-core feature "headless"' mobile-features.txt; then exit 1; fi
+          if [[ -d "$RUNNER_TEMP/advisory-db/.git" ]]; then git -C "$RUNNER_TEMP/advisory-db" rev-parse HEAD > advisory-db-revision.txt; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: production-dependency-review
+          path: |
+            rustsec-audit.json
+            dependency-inventory.json
+            session-features.txt
+            mobile-features.txt
+            advisory-db-revision.txt
+          retention-days: 14
