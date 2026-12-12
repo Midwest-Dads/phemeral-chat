@@ -12,7 +12,7 @@ cleanup() {
   trap - EXIT
   for pid in "$shutdown_test" "$load_test"; do
     if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-      kill "$pid"
+      kill "$pid" 2>/dev/null || true
       wait "$pid" || true # Original failure is preserved in rc.
     fi
   done
@@ -75,6 +75,10 @@ code=$(timeout 8 docker wait "$name")
 printf 'SIGTERM exit=%s elapsed_seconds=%s\n' "$code" "$((SECONDS-start))" >> relay-resources.txt
 # Restart the same bytes: no storage or credentials are supplied.
 docker start "$name" >/dev/null
+# Docker may reassign an ephemeral published port when a container restarts.
+port=$(docker port "$name" 8080/tcp | sed -n 's/^127\.0\.0\.1://p')
+[[ "$port" =~ ^[0-9]+$ ]]
+export RELAY_TEST_HTTP="http://127.0.0.1:$port"
 for _ in $(seq 1 60); do
   if curl -fsS --max-time 1 "$RELAY_TEST_HTTP/up" >/dev/null 2>&1; then break; fi
   sleep 0.25

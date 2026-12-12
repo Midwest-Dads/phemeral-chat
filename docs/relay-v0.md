@@ -49,7 +49,7 @@ Production binary uses fixed defaults (not remotely tunable):
 | Active upgraded/upgrading connections | 256 globally, 32 per direct TCP source IP |
 | Source-IP rate buckets | 1024; inactive buckets expire after 60s |
 | Successful upgrade admissions per source | 120 per fixed 60s window, including failed registrations |
-| Inbound frames after registration | 32 per fixed one-second window, including controls |
+| Complete inbound WebSocket messages/control events after registration | 32 per fixed one-second window |
 | WebSocket frame / reassembled message | 191 bytes maximum |
 | Per-connection application output queue | 16 messages |
 | WebSocket read buffer / write buffer maximum | 512 / 1024 bytes (kernel buffers are separate) |
@@ -58,7 +58,7 @@ Production binary uses fixed defaults (not remotely tunable):
 | Each write/close timeout | 2s |
 | Overall process shutdown deadline | 6s |
 
-The IP key is the direct TCP source. Ignore `X-Forwarded-For` and other client-controlled headers. Behind a shared proxy all clients may count as one IP; its default allowance is consequently **32 active sockets total through that source**, not 256 real-user sockets. Agent-space ingress policy and future trusted-proxy design must account for this; do not trust arbitrary headers to bypass admission. Application bounds do not limit idle HTTP/TLS connections before WebSocket admission, distributed denial of service, or ingress buffers; upstream protections belong to the Agent space.
+The IP key is the direct TCP source. Ignore `X-Forwarded-For` and other client-controlled headers. Behind a shared proxy all clients may count as one IP; its default allowance is consequently **32 active sockets total through that source**, not 256 real-user sockets. Agent-space ingress policy and future trusted-proxy design must account for this; do not trust arbitrary headers to bypass admission. The rate limit counts reassembled messages/control events, not individual wire fragments; frame/message size bounds still apply. Application bounds do not limit fragment-rate abuse, idle HTTP/TLS connections before WebSocket admission, distributed denial of service, or ingress buffers; upstream protections belong to the Agent space.
 
 SIGTERM/interrupt: atomically withdraw readiness, stop registration, wake sockets, unregister them and send bounded closes. Allow 250ms for observing HTTP non-readiness before ending HTTP accepts. The process exits within six seconds or returns an error. Connections/in-flight envelopes can be lost. No queue is recovered after restart. Clients reconnect with bounded exponential backoff plus jitter, never replay a send as a new slot allocation, never refund spent slots, and keep unacknowledged delivery unconfirmed. Tests exercise accounting without automatically resending.
 
