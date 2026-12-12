@@ -1,0 +1,10 @@
+**
+!Cargo.toml
+!Cargo.lock
+!crates
+!crates/**
+crates/**/target
+crates/**/state*
+crates/**/*.jks
+crates/**/*.keystore
+crates/**/.env*

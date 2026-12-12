@@ -1,0 +1,22 @@
+[package]
+name = "phemeral-relay"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+futures-util = "0.3"
+phemeral-protocol = { path = "../phemeral-protocol" }
+sha2 = "0.10"
+subtle = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
+
+[dev-dependencies]
+phemeral-core = { path = "../phemeral-core" }
+tempfile = "3"
+tokio-tungstenite = "0.28"
+reqwest = { version = "0.12", default-features = false }

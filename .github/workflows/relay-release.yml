@@ -1,0 +1,120 @@
+name: Relay candidate
+run-name: Relay ${{ inputs.operation }} (${{ inputs.source_sha }})
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Build/test only, or publish an explicitly approved candidate
+        type: choice
+        options: [build, publish]
+        default: build
+        required: true
+      source_sha:
+        description: Exact full commit SHA reachable from main
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: relay-candidate-publication
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate trusted source and publication protections
+        id: source
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          OPERATION: ${{ inputs.operation }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git cat-file -e "$SOURCE_SHA^{commit}"
+          git merge-base --is-ancestor "$SOURCE_SHA" origin/main
+          if [[ "$OPERATION" == publish ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main ]]
+            gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .protected | grep -qx true
+            # Never silently create an unprotected environment by referencing a missing one.
+            gh api "repos/$GITHUB_REPOSITORY/environments/relay-publication" > environment.json
+            jq -e 'any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length > 0))' environment.json >/dev/null
+          fi
+          echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+  verify:
+    needs: validate
+    uses: ./.github/workflows/relay-build.yml
+    with:
+      source_sha: ${{ needs.validate.outputs.sha }}
+      upload_image: true
+  publish:
+    if: inputs.operation == 'publish'
+    needs: [validate, verify]
+    environment: relay-publication
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    env:
+      SOURCE_SHA: ${{ needs.validate.outputs.sha }}
+      IMAGE: ghcr.io/midwest-dads/phemeral-relay
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: relay-candidate
+      - name: Load and verify tested bytes
+        run: |
+          docker load --input relay-image.tar
+          test "$(jq -r .source_commit relay-build.json)" = "$SOURCE_SHA"
+          test "$(docker image inspect --format '{{.Id}}' "relay-candidate:$SOURCE_SHA")" = "$(jq -r .image_id relay-build.json)"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "relay-candidate:$SOURCE_SHA")" = linux/amd64
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "relay-candidate:$SOURCE_SHA")" = "$SOURCE_SHA"
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Reject reused candidate tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A missing package is allowed for first publication; all other API errors are blockers.
+          status=$(gh api "orgs/Midwest-Dads/packages/container/phemeral-relay" > package.json 2> package-error.txt && echo present || echo error)
+          if [[ "$status" == error ]]; then
+            grep -q 'HTTP 404' package-error.txt || { cat package-error.txt; exit 1; }
+          else
+            # Verify existing package remains private, then inspect all version tags via pagination.
+            jq -e '.visibility == "private"' package.json >/dev/null
+            gh api --paginate --slurp "orgs/Midwest-Dads/packages/container/phemeral-relay/versions?per_page=100" > package-versions.json
+            jq -e --arg sha "$SOURCE_SHA" 'all(.[][]; all(.metadata.container.tags[]; . != $sha))' package-versions.json >/dev/null
+          fi
+      - name: Publish and verify immutable reference
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          docker tag "relay-candidate:$SOURCE_SHA" "$IMAGE:$SOURCE_SHA"
+          docker push "$IMAGE:$SOURCE_SHA"
+          reference=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$SOURCE_SHA")
+          [[ "$reference" =~ ^ghcr.io/midwest-dads/phemeral-relay@sha256:[0-9a-f]{64}$ ]]
+          # Pull the digest to validate registry bytes, platform and source against the tested artifact.
+          docker pull --platform linux/amd64 "$reference"
+          test "$(docker image inspect --format '{{.Id}}' "$reference")" = "$(jq -r .image_id relay-build.json)"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$reference")" = linux/amd64
+          gh api "orgs/Midwest-Dads/packages/container/phemeral-relay" --jq .visibility | grep -qx private
+          jq --arg image "$reference" --arg run_id "$GITHUB_RUN_ID" \
+            '. + {image:$image,workflow_run_id:$run_id}' relay-build.json > relay-candidate.json
+          echo '### Published synthetic relay candidate — not deployed' >> "$GITHUB_STEP_SUMMARY"
+          jq . relay-candidate.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: relay-publication-record
+          path: relay-candidate.json
+          if-no-files-found: error
+          retention-days: 90
