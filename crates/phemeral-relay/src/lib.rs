@@ -9,7 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 use phemeral_protocol::{Header, Id, WIRE};
 use sha2::{Digest, Sha256};
 use std::{
@@ -43,6 +43,7 @@ pub struct Config {
     pub frames_per_second: usize,
     pub queue_size: usize,
     pub registration_timeout: Duration,
+    pub unmatched_timeout: Duration,
     pub heartbeat: Duration,
     pub pong_timeout: Duration,
     pub write_timeout: Duration,
@@ -58,6 +59,7 @@ impl Default for Config {
             frames_per_second: 32,
             queue_size: 16,
             registration_timeout: Duration::from_secs(5),
+            unmatched_timeout: Duration::from_secs(60),
             heartbeat: Duration::from_secs(15),
             pong_timeout: Duration::from_secs(45),
             write_timeout: Duration::from_secs(2),
@@ -88,6 +90,7 @@ struct Inner {
     config: Config,
     ready: AtomicBool,
     shutdown: watch::Sender<bool>,
+    drained: tokio::sync::Notify,
     admission: Mutex<Admission>,
     routes: Mutex<Routes>,
 }
@@ -101,6 +104,7 @@ impl Relay {
             config,
             ready: AtomicBool::new(true),
             shutdown: watch::channel(false).0,
+            drained: tokio::sync::Notify::new(),
             admission: Mutex::new(Admission::default()),
             routes: Mutex::new(Routes::default()),
         }))
@@ -111,6 +115,15 @@ impl Relay {
     pub fn shutdown(&self) {
         self.0.ready.store(false, Ordering::Release);
         self.0.shutdown.send_replace(true);
+    }
+    async fn wait_for_connections(&self) {
+        loop {
+            let notified = self.0.drained.notified();
+            if self.0.admission.lock().unwrap().active == 0 {
+                return;
+            }
+            notified.await;
+        }
     }
     pub fn router(&self) -> Router {
         Router::new()
@@ -200,6 +213,9 @@ impl Drop for Lease {
         let mut a = self.relay.0.admission.lock().unwrap();
         a.active -= 1;
         a.ips.get_mut(&self.ip).unwrap().active -= 1;
+        if a.active == 0 {
+            self.relay.0.drained.notify_one();
+        }
     }
 }
 struct Registration {
@@ -259,6 +275,7 @@ async fn upgrade(
     };
     ws.max_message_size(WIRE)
         .max_frame_size(WIRE)
+        .read_buffer_size(512)
         .write_buffer_size(0)
         .max_write_buffer_size(1024)
         .on_upgrade(move |socket| connection(relay, socket, lease))
@@ -305,6 +322,7 @@ async fn connection(relay: Relay, mut socket: WebSocket, _lease: Lease) {
     );
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut last_pong = Instant::now();
+    let mut waiting_since = Some(Instant::now());
     let mut window = Instant::now();
     let mut frames = 0usize;
     loop {
@@ -312,11 +330,21 @@ async fn connection(relay: Relay, mut socket: WebSocket, _lease: Lease) {
             biased;
             _ = shutdown.changed() => break,
             _ = cancelled.changed() => break,
+            _ = async {
+                if let Some(since) = waiting_since {
+                    tokio::time::sleep_until((since + config.unmatched_timeout).into()).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => break,
             _ = heartbeat.tick() => {
                 if last_pong.elapsed() >= config.pong_timeout || !send(&mut socket, Message::Ping(vec![0].into()), config.write_timeout).await { break; }
             }
             message = rx.recv() => {
                 let Some(bytes) = message else { break; };
+                if bytes.len() == 2 && matches!(bytes[0], REGISTERED | PRESENCE) {
+                    waiting_since = if bytes[1] == 0 { Some(Instant::now()) } else { None };
+                }
                 if !send(&mut socket, Message::Binary(bytes.into()), config.write_timeout).await { break; }
             }
             message = socket.next() => {
@@ -356,10 +384,18 @@ pub async fn serve(listener: TcpListener, relay: Relay) -> std::io::Result<()> {
     let server = std::future::IntoFuture::into_future(server);
     tokio::pin!(server);
     tokio::select! {
-        result = &mut server => result,
+        biased;
         _ = async { if !*deadline_signal.borrow_and_update() { let _ = deadline_signal.changed().await; } } => {
-            timeout(grace, &mut server).await.map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "shutdown deadline"))?
+            timeout(grace, async {
+                (&mut server).await?;
+                relay.wait_for_connections().await;
+                Ok(())
+            }).await.map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "shutdown deadline"))?
         }
+        result = &mut server => {
+            relay.shutdown();
+            result
+        },
     }
 }
 

@@ -17,7 +17,7 @@ PHR0 | relationship-id[16] | role:u8 | own-capability[32] | SHA256(peer-capabili
 
 The server retains only hashes and peer commitments in memory, not the raw capability. Transport TLS and trusted endpoints are prerequisites; this is a bearer-capability scheme, not a proof against a malicious relay or a cryptographic end-to-end peer-identity protocol.
 
-The first participant claims an empty route/role and waits. The second is admitted only if both cross-commitments match. A duplicate active role is rejected, even with the same capability—there is no replacement/takeover operation. Reconnecting must wait for the previous socket's cleanup/heartbeat expiry. An incorrect capability/commitment cannot join the remaining legitimate peer. Once both peers disconnect, the route and commitments are deleted; restart has the same effect.
+The first participant claims an empty route/role and waits. The second is admitted only if both cross-commitments match. A duplicate active role is rejected, even with the same capability—there is no replacement/takeover operation. Reconnecting must wait for the previous socket's cleanup/heartbeat expiry. An unmatched connection expires after 60 seconds even if it answers heartbeats; this applies again when its peer disconnects. An incorrect capability/commitment cannot join the remaining legitimate peer. Once both peers disconnect, the route and commitments are deleted; restart has the same effect.
 
 **Limitations:** no persistent authoritative registration exists. Someone knowing an ID can squat on an empty route and deny service, but cannot match a legitimate peer's independent secret commitment. No identity, traffic-analysis, availability or protection against a malicious server is claimed. A compromised server sees capabilities while processing registrations and can impersonate registration later. End-to-end authentication still belongs to clients. Resolve credential provisioning and review this design before public exposure.
 
@@ -52,8 +52,8 @@ Production binary uses fixed defaults (not remotely tunable):
 | Inbound frames after registration | 32 per fixed one-second window, including controls |
 | WebSocket frame / reassembled message | 191 bytes maximum |
 | Per-connection application output queue | 16 messages |
-| WebSocket write buffer maximum | 1024 bytes (kernel buffers are separate) |
-| Registration timeout | 5s |
+| WebSocket read buffer / write buffer maximum | 512 / 1024 bytes (kernel buffers are separate) |
+| Registration / unmatched-peer timeout | 5s / 60s |
 | Ping interval / pong expiry | 15s / 45s |
 | Each write/close timeout | 2s |
 | Overall process shutdown deadline | 6s |

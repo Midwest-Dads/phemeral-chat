@@ -379,3 +379,21 @@ async fn image_load() {
         result.unwrap();
     }
 }
+
+#[tokio::test]
+async fn unmatched_registration_expires_even_with_heartbeats() {
+    let server = Server::start(Config {
+        unmatched_timeout: Duration::from_millis(180),
+        heartbeat: Duration::from_millis(30),
+        pong_timeout: Duration::from_millis(120),
+        ..Config::default()
+    })
+    .await;
+    let route = id();
+    let mut a = connect(&server.ws, route, 0).await;
+    assert_eq!(recv(&mut a).await, [REGISTERED, 0]);
+    closed(&mut a).await; // Reads/flushes pongs; unmatched expiry still closes it.
+    let mut replacement = connect(&server.ws, route, 0).await;
+    assert_eq!(recv(&mut replacement).await, [REGISTERED, 0]);
+    server.stop().await;
+}
