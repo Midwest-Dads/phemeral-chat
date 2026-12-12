@@ -34,7 +34,7 @@ internal object ProtectedStateStore {
         val files = object : DurableFileOps {
             override fun replace(pending: File, state: File) = Os.rename(pending.path, state.path)
             override fun syncDirectory(directory: File) {
-                val fd = Os.open(directory.path, OsConstants.O_RDONLY or OsConstants.O_DIRECTORY, 0)
+                val fd = Os.open(directory.path, OsConstants.O_RDONLY, 0)
                 try { Os.fsync(fd) } finally { Os.close(fd) }
             }
         }

@@ -9,7 +9,6 @@ import org.java_websocket.exceptions.InvalidDataException
 import org.java_websocket.exceptions.InvalidHandshakeException
 import org.java_websocket.framing.BinaryFrame
 import org.java_websocket.framing.ContinuousFrame
-import org.java_websocket.framing.Framedata
 import org.java_websocket.framing.TextFrame
 import org.junit.Assert.*
 import org.junit.Test
@@ -35,8 +34,8 @@ class BoundedWebSocketDraftTest {
     @Test fun rejectsIntermediateFragmentAccumulationBeforeLibraryAggregation() {
         val draft = BoundedWebSocketDraft()
         val socket = socket()
-        draft.processFrame(socket, binary(3000, false))
-        assertThrows(InvalidDataException::class.java) { draft.processFrame(socket, continuation(1097, false)) }
+        draft.processFrame(socket, binary(768, false))
+        assertThrows(InvalidDataException::class.java) { draft.processFrame(socket, continuation(257, false)) }
     }
     @Test fun rejectsUnlimitedEmptyFragments() {
         val draft = BoundedWebSocketDraft()
@@ -49,22 +48,22 @@ class BoundedWebSocketDraftTest {
         var length = 0
         val socket = socket { length = it.remaining() }
         val draft = BoundedWebSocketDraft()
-        draft.processFrame(socket, binary(3000, false))
-        draft.processFrame(socket, continuation(1096, true))
-        assertEquals(4096, length)
-        draft.processFrame(socket, binary(4096, true))
-        assertEquals(4096, length)
+        draft.processFrame(socket, binary(768, false))
+        draft.processFrame(socket, continuation(256, true))
+        assertEquals(1024, length)
+        draft.processFrame(socket, binary(1024, true))
+        assertEquals(1024, length)
     }
     @Test fun rejectsOversizedDeclaredFrameBeforePayloadAllocation() {
         val draft = BoundedWebSocketDraft().apply { setParseMode(Role.CLIENT) }
         assertThrows(InvalidDataException::class.java) {
-            draft.translateFrame(ByteBuffer.wrap(byteArrayOf(0x82.toByte(), 126, 0x10, 0x01)))
+            draft.translateFrame(ByteBuffer.wrap(byteArrayOf(0x82.toByte(), 126, 0x04, 0x01)))
         }
     }
     @Test fun rejectsTextAndLargeUpgradeHeadersAndCopiesLimits() {
         val draft = BoundedWebSocketDraft()
         assertTrue(draft.copyInstance() is BoundedWebSocketDraft)
-        assertEquals(4096, (draft.copyInstance() as BoundedWebSocketDraft).maxFrameSize)
+        assertEquals(1024, (draft.copyInstance() as BoundedWebSocketDraft).maxFrameSize)
         assertThrows(InvalidDataException::class.java) { draft.processFrame(socket(), TextFrame()) }
         assertThrows(InvalidHandshakeException::class.java) { draft.translateHandshake(ByteBuffer.allocate(8193)) }
     }

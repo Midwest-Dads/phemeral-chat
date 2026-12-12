@@ -6,7 +6,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 /** Opaque Rust snapshots only; format/context authenticated, never deserialized in Kotlin. */
 internal object EncryptedStateCodec {
-    const val MAX_PLAINTEXT_BYTES = 16 * 1024 * 1024
+    const val MAX_PLAINTEXT_BYTES = 12_000_000
     private val magic = byteArrayOf(0x50, 0x48, 0x53, 0x54, 0x01)
     private val context = "chat.phemeral.android/protected-client-state/v1".toByteArray(Charsets.US_ASCII)
     private const val NONCE_BYTES = 12

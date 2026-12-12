@@ -49,7 +49,7 @@ internal class BoundedWebSocketDraft : Draft_6455(emptyList<IExtension>(), MAX_M
     }
 
     companion object {
-        const val MAX_MESSAGE_BYTES = 4096
+        const val MAX_MESSAGE_BYTES = 1024
         const val MAX_HTTP_HEADER_BYTES = 8192
         const val MAX_FRAGMENTS = 64
         const val MAX_EVENTS_PER_SECOND = 128
