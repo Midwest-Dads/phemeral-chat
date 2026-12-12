@@ -64,3 +64,8 @@ CI/release jobs never refresh them automatically. Wrapper JAR and distribution c
 checked before use. Initial dependency checksums were captured from pinned repositories on
 Blacksmith (trust-on-first-resolution, not an independent dependency security audit). Deliberate
 upgrades must review lockfile/checksum changes and rerun secret-free CI before release signing.
+
+Kotlin's `kotlin-stdlib-common` metadata coordinate is excluded from lock presence validation
+because JVM variant substitution can remove it after locks are written (a known Gradle/Kotlin
+interaction). The actual JVM stdlib remains version-locked; common metadata checksums remain
+verified if resolved. No runtime classpath or whole Kotlin group is exempted from verification.

@@ -72,4 +72,10 @@ dependencies {
 
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
-dependencyLocking { lockAllConfigurations() }
+dependencyLocking {
+    lockAllConfigurations()
+    // Kotlin's virtual/common metadata module can disappear during JVM variant substitution.
+    // Keep the actual JVM stdlib locked; only ignore that metadata coordinate's presence.
+    // Its artifact/metadata checksums are still verified if it is resolved.
+    ignoredDependencies.add("org.jetbrains.kotlin:kotlin-stdlib-common")
+}
