@@ -11,3 +11,5 @@ concurrency:
 jobs:
   relay:
     uses: ./.github/workflows/relay-build.yml
+    with:
+      upload_image: true

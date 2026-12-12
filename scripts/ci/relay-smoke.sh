@@ -24,7 +24,9 @@ cleanup() {
   rm -f "$marker"
   exit "$rc"
 }
-docker network create --internal "$network" >/dev/null
+# Dedicated bridge + loopback-only publication. Docker internal networks suppress
+# published ports; this is test isolation, not a claim of network-denial sandboxing.
+docker network create "$network" >/dev/null
 trap cleanup EXIT
 [[ $(docker image inspect "$image" --format '{{.Os}}/{{.Architecture}}') == linux/amd64 ]]
 [[ $(docker image inspect "$image" --format '{{.Config.User}}') == 65532:65532 ]]

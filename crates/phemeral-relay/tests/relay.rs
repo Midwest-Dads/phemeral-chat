@@ -341,7 +341,17 @@ async fn image_sigterm() {
     .await;
     assert_eq!(recv(&mut socket).await, [REGISTERED, 0]);
     std::fs::write(std::env::var("RELAY_SHUTDOWN_MARKER").unwrap(), b"ready").unwrap();
-    closed(&mut socket).await;
+    timeout(Duration::from_secs(3), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Close(_))) => break,
+                Some(Ok(Message::Ping(_))) => socket.flush().await.unwrap(),
+                other => panic!("SIGTERM must deliver a WebSocket close frame: {other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

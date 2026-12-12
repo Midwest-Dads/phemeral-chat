@@ -17,7 +17,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -93,6 +93,18 @@ struct Inner {
     drained: tokio::sync::Notify,
     admission: Mutex<Admission>,
     routes: Mutex<Routes>,
+    rejected_upgrades: AtomicU64,
+    rejected_registrations: AtomicU64,
+    rejected_frames: AtomicU64,
+}
+/// Aggregate operational counters only: no route IDs, peer IPs or payloads.
+#[derive(Debug)]
+pub struct Stats {
+    pub active_connections: usize,
+    pub active_routes: usize,
+    pub rejected_upgrades: u64,
+    pub rejected_registrations: u64,
+    pub rejected_frames: u64,
 }
 #[derive(Clone)]
 pub struct Relay(Arc<Inner>);
@@ -107,7 +119,21 @@ impl Relay {
             drained: tokio::sync::Notify::new(),
             admission: Mutex::new(Admission::default()),
             routes: Mutex::new(Routes::default()),
+            rejected_upgrades: AtomicU64::new(0),
+            rejected_registrations: AtomicU64::new(0),
+            rejected_frames: AtomicU64::new(0),
         }))
+    }
+    pub fn stats(&self) -> Stats {
+        let active_connections = self.0.admission.lock().unwrap().active;
+        let active_routes = self.0.routes.lock().unwrap().0.len();
+        Stats {
+            active_connections,
+            active_routes,
+            rejected_upgrades: self.0.rejected_upgrades.load(Ordering::Relaxed),
+            rejected_registrations: self.0.rejected_registrations.load(Ordering::Relaxed),
+            rejected_frames: self.0.rejected_frames.load(Ordering::Relaxed),
+        }
     }
     pub fn is_ready(&self) -> bool {
         self.0.ready.load(Ordering::Acquire)
@@ -271,7 +297,10 @@ async fn upgrade(
 ) -> Response {
     let lease = match relay.admit(addr.ip()) {
         Ok(l) => l,
-        Err(s) => return s.into_response(),
+        Err(s) => {
+            relay.0.rejected_upgrades.fetch_add(1, Ordering::Relaxed);
+            return s.into_response();
+        }
     };
     ws.max_message_size(WIRE)
         .max_frame_size(WIRE)
@@ -313,6 +342,10 @@ async fn connection(relay: Relay, mut socket: WebSocket, _lease: Lease) {
         None
     };
     let Some(registration) = registration else {
+        relay
+            .0
+            .rejected_registrations
+            .fetch_add(1, Ordering::Relaxed);
         let _ = send(&mut socket, Message::Close(None), config.write_timeout).await;
         return;
     };
@@ -350,9 +383,15 @@ async fn connection(relay: Relay, mut socket: WebSocket, _lease: Lease) {
             message = socket.next() => {
                 if window.elapsed() >= Duration::from_secs(1) { window = Instant::now(); frames = 0; }
                 frames += 1;
-                if frames > config.frames_per_second { break; }
+                if frames > config.frames_per_second {
+                    relay.0.rejected_frames.fetch_add(1, Ordering::Relaxed);
+                    break;
+                }
                 match message {
-                    Some(Ok(Message::Binary(bytes))) => if registration.forward(bytes.to_vec()).is_err() { break; },
+                    Some(Ok(Message::Binary(bytes))) => if registration.forward(bytes.to_vec()).is_err() {
+                        relay.0.rejected_frames.fetch_add(1, Ordering::Relaxed);
+                        break;
+                    },
                     Some(Ok(Message::Pong(bytes))) if bytes.as_ref() == [0] => { last_pong = Instant::now(); },
                     Some(Ok(Message::Ping(_))) => {}, // tungstenite automatically queues the bounded pong.
                     _ => break,
