@@ -153,6 +153,7 @@ fn write_empty(h: &mut HandshakeState) -> Result<Vec<u8>> {
 /// All errors consume the active cipher state; never retry failed Noise operations.
 pub struct Channel(Option<TransportState>);
 impl Channel {
+    fn alive(&self)->bool{self.0.is_some()}
     fn from_handshake(h: HandshakeState) -> Result<Self> {
         Ok(Self(Some(h.into_transport_mode().map_err(|_| Invalid)?)))
     }
@@ -224,7 +225,7 @@ impl AuthClient {
         self.channel.as_mut().ok_or(Invalid)?.open(b)
     }
     pub fn authenticated(&self) -> bool {
-        self.channel.is_some()
+        self.channel.as_ref().is_some_and(Channel::alive)
     }
 }
 pub struct AuthServer {
@@ -545,5 +546,36 @@ mod tests {
             "wss://test.invalid"
         );
         assert!(canonical_origin("ws://127.0.0.1:9000").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod additional_tests {
+    use super::*;
+    fn ready_pair() -> (PeerSession,PeerSession) {
+        let a=LocalKeys::generate().unwrap();let b=LocalKeys::generate().unwrap();
+        let d=Descriptor{nonce:random().unwrap(),epoch:1,keys:[a.relay_public(),b.relay_public()]};let commitment=random().unwrap();
+        let mut a_peer=PeerSession::new(&a,&d,0,b.peer_public(),commitment).unwrap();
+        let mut b_peer=PeerSession::new(&b,&d,1,a.peer_public(),commitment).unwrap();
+        let response=b_peer.receive(&a_peer.start().unwrap()).unwrap().outbound.remove(0);
+        let ready=a_peer.receive(&response).unwrap().outbound.remove(0);
+        let ack=b_peer.receive(&ready).unwrap().outbound.remove(0);a_peer.receive(&ack).unwrap();(a_peer,b_peer)
+    }
+    #[test]
+    fn buffered_data_does_not_extend_challenge_confirmed_liveness() {
+        let(mut a,mut b)=ready_pair();let previous=b.last_confirmed;
+        let mut data=phemeral_protocol::Header{id:[7;16],generation:1,to_alice:false,index:0}.encode();data.resize(phemeral_protocol::WIRE,0);
+        let packet=a.send(&data).unwrap();b.receive(&packet).unwrap();assert_eq!(b.last_confirmed,previous);
+        b.last_ping=Instant::now()-Duration::from_secs(11);
+        let ping=b.tick().unwrap().unwrap();let pong=a.receive(&ping).unwrap().outbound.remove(0);b.receive(&pong).unwrap();assert!(b.last_confirmed>previous);
+        b.last_confirmed=Instant::now()-Duration::from_secs(36);assert!(!b.ready());assert!(b.tick().is_err());
+    }
+    #[test]
+    fn malformed_public_aliases_are_rejected_before_identity_hashing() {
+        let mut p=[0xff;32];p[0]=0xec;p[31]=0x7f;assert!(!valid_public(&p));
+        p[0]=0xed;assert!(!valid_public(&p));p[0]=0xee;assert!(!valid_public(&p));
+        let keys=LocalKeys::generate().unwrap();let mut high=keys.relay_public();high[31]|=0x80;assert!(!valid_public(&high));
+        let mut d=Descriptor{nonce:random().unwrap(),epoch:1,keys:[keys.relay_public(),keys.relay_public()]};assert!(!d.valid());
+        d.keys[1]=LocalKeys::generate().unwrap().relay_public();let mut bytes=d.encode();bytes.push(0);assert!(Descriptor::parse(&bytes).is_err());
     }
 }

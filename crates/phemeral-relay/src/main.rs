@@ -10,7 +10,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind("0.0.0.0:8080").await?;
     let mut config = Config::default();
     if let Ok(origin) = std::env::var("PHEMERAL_RELAY_ORIGIN") {
-        config.origin = phemeral_session::canonical_origin(&origin).map_err(|_| "Invalid relay origin configuration")?;
+        config.origin = phemeral_session::canonical_origin(&origin)
+            .map_err(|_| "Invalid relay origin configuration")?;
     }
     let relay = Relay::new(config);
     let shutdown = relay.clone();

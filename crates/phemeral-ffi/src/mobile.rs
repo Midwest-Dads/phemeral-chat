@@ -2,7 +2,7 @@
 use phemeral_core::mobile::{MobileConversation, SecureStorage};
 use phemeral_session::{AuthClient, FORWARD, OFFLINE, PRESENCE, PeerSession, REGISTERED};
 use std::{
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, atomic::{AtomicU64, Ordering}},
     time::{Duration, Instant},
 };
 #[derive(Debug, uniffi::Error)]
@@ -10,6 +10,8 @@ pub enum MobileError {
     Storage,
     Invalid,
     Unavailable,
+    Busy,
+    Stale,
 }
 impl std::fmt::Display for MobileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -17,6 +19,8 @@ impl std::fmt::Display for MobileError {
             Self::Storage => "Protected state unavailable; do not reset",
             Self::Invalid => "Operation rejected",
             Self::Unavailable => "Session unavailable",
+            Self::Busy => "Operation busy; serialize callbacks",
+            Self::Stale => "Stale callback ignored",
         })
     }
 }
@@ -38,15 +42,17 @@ impl From<phemeral_session::Invalid> for MobileError {
 type Result<T> = std::result::Result<T, MobileError>;
 #[uniffi::export(with_foreign)]
 pub trait MobileStorage: Send + Sync {
+    fn identity(&self)->Result<Vec<u8>>;
     fn load(&self) -> Result<Vec<u8>>;
     fn commit(&self, expected_hash: Vec<u8>, bytes: Vec<u8>) -> Result<()>;
 }
 struct Storage(Arc<dyn MobileStorage>);
 impl SecureStorage for Storage {
+    fn identity(&self)->phemeral_core::Result<Vec<u8>>{self.0.identity().map_err(|_|phemeral_core::Error::Storage)}
     fn load(&self) -> phemeral_core::Result<Vec<u8>> {
         self.0.load().map_err(|_| phemeral_core::Error::Storage)
     }
-    fn commit(&self, expected_hash: [u8;32], b: &[u8]) -> phemeral_core::Result<()> {
+    fn commit(&self, expected_hash: [u8; 32], b: &[u8]) -> phemeral_core::Result<()> {
         self.0
             .commit(expected_hash.to_vec(), b.to_vec())
             .map_err(|_| phemeral_core::Error::Storage)
@@ -59,6 +65,7 @@ pub struct MobileStatus {
     pub remaining: u64,
     pub peer_ready: bool,
     pub network_generation: u64,
+    pub needs_peer_confirmation: bool,
 }
 #[derive(uniffi::Record)]
 pub struct PairingUpdate {
@@ -91,14 +98,20 @@ struct Inner {
     conversation: MobileConversation,
     network: Option<Network>,
     generation: u64,
+    scan_generation: u64,
 }
+static NEXT_GENERATION:AtomicU64=AtomicU64::new(1);
+fn fresh_generation()->Result<u64>{NEXT_GENERATION.fetch_update(Ordering::SeqCst,Ordering::SeqCst,|n|n.checked_add(1)).map_err(|_|MobileError::Unavailable)}
 #[derive(uniffi::Object)]
 pub struct MobileClient {
     inner: Mutex<Inner>,
+    active_generation: AtomicU64,
 }
 impl MobileClient {
     fn lock(&self) -> Result<MutexGuard<'_, Inner>> {
-        self.inner.try_lock().map_err(|_| MobileError::Unavailable)
+        let mut inner=self.inner.try_lock().map_err(|_| MobileError::Busy)?;
+        if inner.network.as_ref().is_some_and(|n|n.generation!=self.active_generation.load(Ordering::SeqCst)){inner.network=None;}
+        Ok(inner)
     }
     fn from_conversation(conversation: MobileConversation) -> Arc<Self> {
         Arc::new(Self {
@@ -106,7 +119,9 @@ impl MobileClient {
                 conversation,
                 network: None,
                 generation: 0,
+                scan_generation: 0,
             }),
+            active_generation: AtomicU64::new(0),
         })
     }
 }
@@ -137,20 +152,24 @@ impl MobileClient {
                 .and_then(|n| n.peer.as_ref())
                 .is_some_and(PeerSession::ready),
             network_generation: i.generation,
+            needs_peer_confirmation:s.needs_peer_confirmation,
         })
     }
     pub fn begin_pairing(&self, alice: u16, bob: u16) -> Result<Vec<Vec<u8>>> {
         let mut i = self.lock()?;
         i.network = None;
+        self.active_generation.store(0,Ordering::SeqCst);
+        i.scan_generation=fresh_generation()?; i.conversation.reset_scanner();
         Ok(i.conversation.begin_pairing(alice, bob)?)
     }
     pub fn pairing_frames(&self) -> Result<Vec<Vec<u8>>> {
         Ok(self.lock()?.conversation.pairing_frames()?)
     }
-    pub fn scan(&self, frame: Vec<u8>) -> Result<PairingUpdate> {
+    pub fn scan(&self, generation:u64, frame: Vec<u8>) -> Result<PairingUpdate> {
         let mut i = self.lock()?;
-        i.network = None;
+        if generation==0 || generation!=i.scan_generation {return Err(MobileError::Stale)}
         let p = i.conversation.scan(&frame)?;
+        if p.received==0 {i.scan_generation=fresh_generation()?;}
         Ok(PairingUpdate {
             received: p.received,
             total: p.total,
@@ -158,13 +177,15 @@ impl MobileClient {
             complete: p.complete,
         })
     }
-    pub fn reset_scanner(&self) -> Result<()> {
-        self.lock()?.conversation.reset_scanner();
-        Ok(())
+    pub fn reset_scanner(&self) -> Result<u64> {
+        let mut i=self.lock()?; i.network=None; self.active_generation.store(0,Ordering::SeqCst); i.conversation.reset_scanner();
+        i.scan_generation=fresh_generation()?; Ok(i.scan_generation)
     }
     pub fn delete_relationship(&self) -> Result<()> {
         let mut i = self.lock()?;
         i.network = None;
+        self.active_generation.store(0,Ordering::SeqCst);
+        i.scan_generation=fresh_generation()?;
         i.conversation.delete()?;
         Ok(())
     }
@@ -172,13 +193,13 @@ impl MobileClient {
     pub fn connect_relay(&self, origin: String) -> Result<NetworkStart> {
         let mut i = self.lock()?;
         i.network = None;
+        self.active_generation.store(0,Ordering::SeqCst);
+        i.scan_generation=fresh_generation()?;i.conversation.reset_scanner();
         let m = i.conversation.session_material()?;
         let (auth, packet) = AuthClient::start(&m.keys, &m.descriptor, m.role, &origin)?;
-        i.generation = i
-            .generation
-            .checked_add(1)
-            .ok_or(MobileError::Unavailable)?;
+        i.generation = fresh_generation()?;
         let generation = i.generation;
+        self.active_generation.store(generation,Ordering::SeqCst);
         i.network = Some(Network {
             generation,
             auth,
@@ -191,23 +212,20 @@ impl MobileClient {
         Ok(NetworkStart { generation, packet })
     }
     pub fn network_closed(&self, generation: u64) -> Result<()> {
-        let mut i = self.lock()?;
-        if i.network
-            .as_ref()
-            .is_some_and(|n| n.generation == generation)
-        {
-            i.network = None;
-        }
+        let _=self.active_generation.compare_exchange(generation,0,Ordering::SeqCst,Ordering::SeqCst);
         Ok(())
     }
     pub fn relay_message(&self, generation: u64, packet: Vec<u8>) -> Result<NetworkUpdate> {
         let mut i = self.lock()?;
-        if i.network.as_ref().is_none_or(|n| n.generation != generation)
+        if i.network
+            .as_ref()
+            .is_none_or(|n| n.generation != generation)
         {
             return Err(MobileError::Unavailable);
         }
         let mut n = i.network.take().ok_or(MobileError::Unavailable)?;
         let output = process(&mut i.conversation, &mut n, &packet)?;
+        if generation!=self.active_generation.load(Ordering::SeqCst){return Err(MobileError::Unavailable)}
         i.network = Some(n);
         Ok(output)
     }
@@ -225,10 +243,13 @@ impl MobileClient {
         let envelope = match i.conversation.prepare(&text) {
             Ok(envelope) => envelope,
             Err(e) => {
-                if e != phemeral_core::Error::Storage { i.network = Some(n); }
+                if e != phemeral_core::Error::Storage {
+                    i.network = Some(n);
+                }
                 return Err(e.into());
             }
         };
+        if generation!=self.active_generation.load(Ordering::SeqCst){return Err(MobileError::Unavailable)}
         let p = n
             .peer
             .as_mut()
@@ -240,7 +261,9 @@ impl MobileClient {
     }
     pub fn tick(&self, generation: u64) -> Result<NetworkUpdate> {
         let mut i = self.lock()?;
-        if i.network.as_ref().is_none_or(|n| n.generation != generation)
+        if i.network
+            .as_ref()
+            .is_none_or(|n| n.generation != generation)
         {
             return Err(MobileError::Unavailable);
         }
@@ -271,6 +294,10 @@ impl MobileClient {
         })
     }
 }
+fn check_deadline(n:&Network)->Result<()> {
+    if (!n.registered && n.started.elapsed()>Duration::from_secs(5)) || (n.online && !n.peer.as_ref().is_some_and(PeerSession::ready) && n.peer_started.elapsed()>Duration::from_secs(20)) {return Err(MobileError::Unavailable)}
+    Ok(())
+}
 fn wrap(n: &mut Network, p: Vec<u8>) -> Result<Vec<u8>> {
     let mut b = vec![FORWARD];
     b.extend(p);
@@ -279,6 +306,7 @@ fn wrap(n: &mut Network, p: Vec<u8>) -> Result<Vec<u8>> {
 fn process(c: &mut MobileConversation, n: &mut Network, packet: &[u8]) -> Result<NetworkUpdate> {
     let mut outbound = Vec::new();
     let mut received = Vec::new();
+    check_deadline(n)?;
     if !n.auth.authenticated() {
         outbound.push(n.auth.respond(packet)?);
         return Ok(NetworkUpdate {
@@ -319,6 +347,7 @@ fn process(c: &mut MobileConversation, n: &mut Network, packet: &[u8]) -> Result
                 .as_mut()
                 .ok_or(MobileError::Unavailable)?
                 .receive(bytes)?;
+            if update.ready {c.mark_peer_confirmed()?;}
             for p in update.outbound {
                 outbound.push(wrap(n, p)?)
             }
