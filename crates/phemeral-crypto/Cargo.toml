@@ -1,0 +1,11 @@
+[package]
+name = "phemeral-crypto"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde = {version="1", features=["derive"]}
+phemeral-protocol={path="../phemeral-protocol"}
+hmac="0.12"
+sha2="0.10"
