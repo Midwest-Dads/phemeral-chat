@@ -1,0 +1,7 @@
+# Headless prototype v0
+
+All integers unsigned big-endian. Reject mismatched sizes, versions and directions before indexing. One relationship has a random 16-byte ID and consecutive generations starting at 1. Original displayer is Alice. Each direction independently consumes oldest available slots, never rewinding. A send commits before release (loss burns the slot). Receive verifies before recording a distinct index; commit precedes plaintext release. Reordering across all retained slots is allowed.
+
+Wire: `PHM0 | id[16] | generation:u64 | direction:u8 (0 to Bob, 1 to Alice) | index:u16 | ciphertext[128] | tag[32]`. Provisional frame = u16 byte length, 1–126 UTF-8 bytes, zero fill. XOR with 128 OS-random bytes. HMAC-SHA256 over header and ciphertext under a separate 32-byte per-slot key. No reuse for receipt or pairing. Reject noncanonical padding, invalid UTF-8, authentication failures, spent slots and unknown routes without releasing text.
+
+Optical exchange is private. Transfer ID, generation, directional counts, separate 32-byte confirmation secret and actual slots in directional order. Bind the entire transfer to confirmation with distinct domain labels for each role. Authenticate top-ups using the preceding generation’s control secret, never a text slot. Persist pending state before emitting control messages. Credit a generation once. Only Alice initiates. No global simultaneous commit is possible over a lossy channel; repeat the last confirmation to recover.
