@@ -46,13 +46,14 @@ for (const release of releases.filter(r => r.tag_name.startsWith('android-v'))) 
         'Version code must exceed every published Android release');
 }
 const notes = `# Phemeral ${manifest.versionName}\n\nPrivate two-phone acceptance build. Production-signed, **not independently security reviewed or physically qualified**. Use harmless test data only.
+${manifest.versionName === "0.0.3" ? "\n**Demo only: screenshots and screen recording are enabled throughout this version, including existing chats and pairing codes. Use disposable test profiles only. Update to the next version to restore capture protection.**\n" : ""}
 
 - Camera pairing, protected local state and online-only messaging.
 - Relay: ${endpoint}. Messaging requires the relay to be deployed and both phones to be online. This release does not deploy it.
 - arm64 Android 9+ required. No Play Store needed.
 
 ## Install
-Sign into GitHub with repository access on each phone and download **${name}**. Allow installation from that source if prompted. Update the signed 0.0.1 app in place; do not uninstall or clear an existing relationship. Pair privately: do not record or share the QR codes.
+Sign into GitHub with repository access on each phone and download **${name}**. Allow installation from that source if prompted. Update the signed app in place; do not uninstall or clear an existing relationship. Pair privately: do not record or share the QR codes.
 
 Source: ${manifest.sourceSha}\nBuild: https://github.com/${repo}/actions/runs/${runId}\nVersion code: ${manifest.versionCode}\nAPK SHA-256: ${manifest.sha256}\nCertificate SHA-256: ${manifest.certificateSha256}\n`;
 writeFileSync('candidate-notes.md', notes);

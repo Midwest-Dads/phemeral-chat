@@ -50,7 +50,8 @@ storage transaction. Draft/dialog state is keyed to the privacy epoch, not delay
 CameraX uses preview/image analysis with a bounded luminance copy and QR-only decoding. `PH1:`
 wraps canonical base64 optical frames (71–198 bytes); QR decoded **text**, not QR codeword bytes,
 is passed through the lossless envelope. No photo/gallery/import/export/share feature exists.
-`FLAG_SECURE` is set before content is shown. It cannot stop an external camera: anyone recording
+`FLAG_SECURE` is set before content is shown except in the 0.0.3 demo release, which allows
+screenshots and screen recordings until upgraded. No version can stop an external camera: anyone recording
 the private optical exchange may learn the actual transferred pad. Use harmless synthetic data.
 
 Pending optical exchange, local confirmation, authenticated peer confirmation, connectivity and

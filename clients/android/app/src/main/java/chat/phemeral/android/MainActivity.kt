@@ -56,7 +56,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var model: ClientViewModel
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        // Only the 0.0.3 demo release permits screen recording.
+        if (BuildConfig.DEBUG || BuildConfig.VERSION_NAME != "0.0.3") {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
         model = ViewModelProvider(this)[ClientViewModel::class.java]
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFB8F4D0), background = Color(0xFF101A19),
