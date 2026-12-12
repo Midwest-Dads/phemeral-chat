@@ -51,6 +51,7 @@ jobs:
       - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0' 'ndk;28.2.13676358'
       - run: rustup toolchain install 1.91.1 --profile minimal --component rustfmt,clippy
       - run: cargo fmt --all --check && cargo clippy --locked --workspace --all-targets --all-features -- -D warnings && cargo test --locked --workspace --all-features
+      - run: scripts/android/check-wrapper.sh && node --test scripts/android/verify-apk.test.mjs
       - run: scripts/android/build-native.sh
       - name: Check unsigned app first
         working-directory: clients/android

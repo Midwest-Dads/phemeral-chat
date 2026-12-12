@@ -26,7 +26,9 @@ assert(!/^application-debuggable/m.test(badging), 'Release must not be debuggabl
 assert(/^sdkVersion:'28'$/m.test(badging) && /^targetSdkVersion:'36'$/m.test(badging), 'Unexpected API level');
 assert(/^native-code: 'arm64-v8a'\s*$/m.test(badging), 'Unexpected ABI set');
 // This first shell intentionally has no service/camera access. Change this gate in a reviewed feature PR.
-assert(!/^uses-permission/m.test(badging), 'The foundation APK must not request permissions');
+const permissions = [...badging.matchAll(/^uses-permission[^:]*: name='([^']+)'/gm)].map(m => m[1]);
+const allowedPermission = 'chat.phemeral.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION';
+assert(permissions.every(p => p === allowedPermission), 'The foundation APK must not request service/device permissions');
 const entries = run('unzip', ['-Z1', apk]).trim().split('\n');
 const libraries = entries.filter(x => /^lib\/.+\.so$/.test(x));
 assert(libraries.length === 2 && libraries.includes('lib/arm64-v8a/libphemeral_ffi.so') &&

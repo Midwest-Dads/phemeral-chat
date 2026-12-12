@@ -59,7 +59,7 @@ access and a GitHub login to download. Release assets are APK + SHA-256 + eviden
 
 The first foundation build is offline/synthetic-only, arm64 Android 9+. No production service is
 contacted. No real pad storage, QR pairing or chat exists. The verification script explicitly
-rejects permission-bearing APKs until a reviewed feature changes that gate.
+rejects service/device permissions (apart from AndroidX's app-local signature receiver permission) until a reviewed feature changes that gate.
 
 CI does not prove physical installation, Keystore behavior, optical performance or update
 preservation. Follow `clients/android/README.md` and record actual device evidence separately.

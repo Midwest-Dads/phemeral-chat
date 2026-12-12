@@ -58,3 +58,9 @@ Dependency-update suggestions and `OldTargetApi` are excluded from warnings-as-e
 first-device toolchain is deliberately frozen at API36. ChromeOS ABI lint is excluded because
 only arm64 phones are supported. Other lint findings remain blocking; no broad lint baseline
 is used. Plan a separate SDK/dependency upgrade and device compatibility review before wider use.
+
+Rust's `Cargo.lock`, Gradle dependency locks and SHA-256 verification metadata are committed.
+CI/release jobs never refresh them automatically. Wrapper JAR and distribution checksums are
+checked before use. Initial dependency checksums were captured from pinned repositories on
+Blacksmith (trust-on-first-resolution, not an independent dependency security audit). Deliberate
+upgrades must review lockfile/checksum changes and rerun secret-free CI before release signing.
