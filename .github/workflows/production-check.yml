@@ -1,0 +1,32 @@
+name: Production application candidate
+on:
+  push:
+    branches: ['production/**']
+permissions:
+  contents: read
+jobs:
+  rust:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    env:
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.91.1 --profile minimal --component rustfmt,clippy
+      - name: Resolve additions without updating existing locked packages
+        run: cargo metadata --format-version 1 > /dev/null
+      - name: Format candidate and preserve exact generated patch
+        if: always()
+        run: |
+          cargo fmt --all
+          git diff --binary > production-generated.patch
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: production-generated
+          path: production-generated.patch
+          retention-days: 7
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --workspace --all-features -- --test-threads=1
