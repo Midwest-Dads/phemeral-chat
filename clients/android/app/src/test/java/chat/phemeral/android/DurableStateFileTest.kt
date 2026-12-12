@@ -3,6 +3,10 @@ package chat.phemeral.android
 import java.io.File
 import java.io.IOException
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import org.junit.Assert.*
@@ -34,6 +38,37 @@ class DurableStateFileTest {
             if (failAt == "directory-sync") throw IOException("injected")
             // Directory fsync implementation is Android-specific and separately device-tested.
         }
+    }
+
+    private fun DurableStateFile.commit(bytes: ByteArray) =
+        commit(MessageDigest.getInstance("SHA-256").digest(load()), bytes)
+
+    @Test fun compareAndSwapSerializesTwoHandlesSharingOneAdapter() {
+        val directory = File(temporary.root, "shared")
+        val keys = Keys()
+        val files = Files()
+        val pool = Executors.newFixedThreadPool(2)
+        val ready = CountDownLatch(2)
+        val go = CountDownLatch(1)
+        try {
+            DurableStateFile.open(directory, keys, files, true).use { store ->
+                store.commit(byteArrayOf(1))
+                val expected = MessageDigest.getInstance("SHA-256").digest(byteArrayOf(1))
+                val futures = listOf(2, 3).map { value -> pool.submit<Boolean> {
+                    ready.countDown()
+                    check(go.await(5, TimeUnit.SECONDS))
+                    try { store.commit(expected, byteArrayOf(value.toByte())); true } catch (_: IllegalStateException) { false }
+                } }
+                assertTrue(ready.await(5, TimeUnit.SECONDS))
+                go.countDown()
+                assertEquals(1, futures.count { it.get(5, TimeUnit.SECONDS) })
+                // A mismatched CAS poisons the shared adapter too; no stale handle can keep using it.
+                assertThrows(IllegalStateException::class.java) { store.load() }
+            }
+            DurableStateFile.open(directory, keys, files, false).use { store ->
+                assertTrue(store.load().single().toInt() in listOf(2, 3))
+            }
+        } finally { go.countDown(); pool.shutdownNow() }
     }
 
     @Test fun explicitCreateCommitAndResume() {

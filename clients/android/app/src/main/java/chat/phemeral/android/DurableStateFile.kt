@@ -5,6 +5,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.channels.FileLock
+import java.security.MessageDigest
 import javax.crypto.SecretKey
 
 internal interface StateKeys {
@@ -40,6 +41,11 @@ internal class DurableStateFile private constructor(
     private val state = File(directory, "state")
 
     @Synchronized
+    fun identity(): ByteArray = guarded {
+        directory.canonicalPath.toByteArray(Charsets.UTF_8).also { check(it.size in 1..4096) { "Storage identity invalid" } }
+    }
+
+    @Synchronized
     fun load(): ByteArray = guarded {
         val size = state.length()
         check(state.isFile && size in 1..EncryptedStateCodec.MAX_ENCODED_BYTES.toLong()) { "State unavailable" }
@@ -61,8 +67,14 @@ internal class DurableStateFile private constructor(
     }
 
     @Synchronized
-    fun commit(bytes: ByteArray) = guarded {
-        check(bytes.isNotEmpty()) { "Empty state is not a reset operation" }
+    fun commit(expectedHash: ByteArray, bytes: ByteArray) = guarded {
+        check(bytes.isNotEmpty() && expectedHash.size == 32) { "State commit invalid" }
+        val current = load()
+        try {
+            val actual = MessageDigest.getInstance("SHA-256").digest(current)
+            check(MessageDigest.isEqual(actual, expectedHash)) { "Stale state; no write performed" }
+        } finally { current.fill(0) }
+        // Read, compare and durable replacement are under the SAME object monitor and lifetime file lock.
         writeState(bytes)
     }
 
@@ -111,7 +123,8 @@ internal class DurableStateFile private constructor(
                 if (fresh) store.writeState(byteArrayOf()) else store.load().fill(0)
                 return store
             } catch (failure: Exception) {
-                try { lock?.release() } finally { lockFile.close() }
+                try { lock?.release() } catch (cleanup: Exception) { failure.addSuppressed(cleanup) }
+                try { lockFile.close() } catch (cleanup: Exception) { failure.addSuppressed(cleanup) }
                 // Deliberately leave initialization intent/state/key intact. Never silently reset.
                 throw failure
             }

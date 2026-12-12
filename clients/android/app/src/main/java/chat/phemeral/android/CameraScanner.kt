@@ -13,7 +13,6 @@ import androidx.camera.view.PreviewView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -31,14 +30,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Only compose after runtime CAMERA permission succeeds. Nothing is recorded or persisted. */
 @SuppressLint("MissingPermission")
 @Composable
-internal fun CameraScanner(modifier: Modifier, onFrame: (ByteArray) -> Unit, onUnavailable: () -> Unit) {
+internal fun CameraScanner(modifier: Modifier, ticket: ScanTicket, onFrame: (ByteArray) -> Unit, onUnavailable: () -> Unit) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current
     val preview = remember(context) { PreviewView(context).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE } }
-    val frameCallback = rememberUpdatedState(onFrame)
-    val unavailableCallback = rememberUpdatedState(onUnavailable)
     AndroidView(factory = { preview }, modifier = modifier)
-    DisposableEffect(preview, lifecycle) {
+    // Immutable callbacks captured per exact scanner/client lifetime, never latest-state indirection.
+    DisposableEffect(preview, lifecycle, ticket) {
         val executor = Executors.newSingleThreadExecutor()
         val main = ContextCompat.getMainExecutor(context)
         val active = AtomicBoolean(true)
@@ -72,7 +70,7 @@ internal fun CameraScanner(modifier: Modifier, onFrame: (ByteArray) -> Unit, onU
                                 val result = reader.decode(BinaryBitmap(HybridBinarizer(source)),
                                     mapOf(DecodeHintType.CHARACTER_SET to "US-ASCII"))
                                 val frame = OpticalEnvelope.decode(result.text)
-                                main.execute { if (active.get()) frameCallback.value(frame) else frame.fill(0) }
+                                main.execute { if (active.get()) onFrame(frame) else frame.fill(0) }
                             }
                         } catch (_: ReaderException) {
                             // Ordinary camera frame with no decodable QR. Never log raw result/image.
@@ -85,7 +83,7 @@ internal fun CameraScanner(modifier: Modifier, onFrame: (ByteArray) -> Unit, onU
                         }
                     }
                     provider?.bindToLifecycle(lifecycle, CameraSelector.DEFAULT_BACK_CAMERA, previewUseCase, analyzer)
-                } catch (_: Exception) { unavailableCallback.value() }
+                } catch (_: Exception) { if (active.get()) onUnavailable() }
             }
         }, main)
         onDispose {

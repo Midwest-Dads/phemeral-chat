@@ -4,6 +4,34 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val relayEndpointProperty = providers.gradleProperty("relayEndpoint")
+val relayModeProperty = providers.gradleProperty("relayMode")
+val relayEndpoint = relayEndpointProperty.orElse("").get()
+val relayMode = relayModeProperty.orElse("test").get()
+check(relayMode in setOf("test", "production")) { "relayMode must be test or production" }
+if (relayEndpoint.isNotEmpty()) {
+    val relayUri = java.net.URI(relayEndpoint)
+    val relayHost = requireNotNull(relayUri.host) { "Explicit secure relay hostname required" }
+    val canonicalOrigin = "wss://$relayHost" + if (relayUri.port == -1 || relayUri.port == 443) "" else ":${relayUri.port}"
+    check(relayUri.scheme == "wss" && relayUri.rawUserInfo == null && relayUri.rawQuery == null && relayUri.rawFragment == null &&
+        relayUri.rawPath == "/v0/ws" && relayEndpoint == "$canonicalOrigin/v0/ws" && relayEndpoint.length <= 255 &&
+        relayHost.matches(Regex("[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")) && (relayUri.port == -1 || relayUri.port in 1..65535)) {
+        "Relay endpoint must be canonical wss://host[:port]/v0/ws with no credentials/query/fragment"
+    }
+    if (relayMode == "test") check(!relayHost.endsWith(".phemeralchat.com") && relayHost != "phemeralchat.com") {
+        "Production service is forbidden in development/tests"
+    }
+} else check(relayMode == "test") { "Production mode requires an explicit secure relay endpoint" }
+// Release assembly always requires an explicit secure endpoint and environment, even for unsigned CI.
+gradle.taskGraph.whenReady {
+    if (relayMode == "production") check(allTasks.none { Regex("(?:compile|package|assemble|bundle|generate|process)Debug").containsMatchIn(it.name) }) {
+        "Debug tasks cannot use production relay configuration"
+    }
+    if (allTasks.any { it.project.path == ":app" && (it.name.startsWith("packageRelease") || it.name == "bundleRelease") }) {
+        check(relayEndpointProperty.isPresent && relayEndpoint.isNotEmpty() && relayModeProperty.isPresent) { "Release requires explicit relayEndpoint and relayMode" }
+    }
+}
+
 val keyPath = providers.environmentVariable("PHEMERAL_ANDROID_KEYSTORE_PATH").orNull
 val releasePassword = providers.environmentVariable("PHEMERAL_ANDROID_STORE_PASSWORD").orNull
 check((keyPath == null) == (releasePassword == null)) { "Incomplete release signing configuration" }
@@ -15,6 +43,10 @@ android {
     ndkVersion = "28.2.13676358"
     defaultConfig {
         applicationId = "chat.phemeral.android"
+        manifestPlaceholders["relayEndpoint"] = relayEndpoint
+        manifestPlaceholders["relayMode"] = relayMode
+        buildConfigField("String", "RELAY_ENDPOINT", "\"$relayEndpoint\"")
+        buildConfigField("boolean", "TEST_RELAY", (relayMode == "test").toString())
         minSdk = 28
         targetSdk = 36
         versionCode = providers.gradleProperty("releaseVersionCode").orElse("1").get().toInt()
@@ -34,6 +66,11 @@ android {
         }
     }
     buildTypes {
+        debug {
+            // Development never acquires a production endpoint through a build-type override.
+            buildConfigField("boolean", "TEST_RELAY", "true")
+            manifestPlaceholders["relayMode"] = "test"
+        }
         release {
             isDebuggable = false
             isMinifyEnabled = false
@@ -81,8 +118,21 @@ dependencies {
 
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
+// TEMPORARY review-only resolver. Removed after Blacksmith-generated locks/hashes are audited.
+if (providers.gradleProperty("reviewDependencies").orNull == "true") {
+    tasks.register("resolveReviewDependencies") {
+        doLast {
+            val names = setOf("releaseCompileClasspath", "releaseRuntimeClasspath", "releaseUnitTestCompileClasspath",
+                "releaseUnitTestRuntimeClasspath", "debugCompileClasspath", "debugRuntimeClasspath",
+                "kotlinCompilerClasspath", "kotlinBuildToolsApiClasspath")
+            configurations.filter { it.isCanBeResolved && it.name in names }.forEach { it.resolve() }
+        }
+    }
+}
+
 dependencyLocking {
     lockAllConfigurations()
+    lockMode.set(org.gradle.api.artifacts.dsl.LockMode.STRICT)
     // Kotlin's virtual/common metadata module can disappear during JVM variant substitution.
     // Keep the actual JVM stdlib locked; only ignore that metadata coordinate's presence.
     // Its artifact/metadata checksums are still verified if it is resolved.

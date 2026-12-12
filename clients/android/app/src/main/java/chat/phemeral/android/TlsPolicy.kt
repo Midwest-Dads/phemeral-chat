@@ -1,5 +1,6 @@
 package chat.phemeral.android
 
+import android.annotation.SuppressLint
 import android.net.http.X509TrustManagerExtensions
 import java.net.Socket
 import java.security.KeyStore
@@ -32,8 +33,11 @@ internal object TlsPolicy {
         val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
         factory.init(null as KeyStore?)
         val platform = factory.trustManagers.filterIsInstance<X509ExtendedTrustManager>().single()
+        val extensions = X509TrustManagerExtensions(platform)
         return SSLContext.getInstance("TLS").apply {
-            init(null, arrayOf(GuardedTrustManager(platform)), null)
+            init(null, arrayOf(GuardedTrustManager(platform) { chain, auth, host ->
+                extensions.checkServerTrusted(chain, auth, host).toTypedArray()
+            }), null)
         }.socketFactory
     }
 
@@ -45,27 +49,32 @@ internal object TlsPolicy {
         }
     }
 
-    private class GuardedTrustManager(private val platform: X509ExtendedTrustManager) : X509ExtendedTrustManager() {
-        private val extensions = X509TrustManagerExtensions(platform)
+    // Narrow lint exception: all contextual checks delegate to Android PKIX/hostname validation;
+    // we can ONLY reject additional keys, never accept an otherwise invalid chain. Unit-tested.
+    @SuppressLint("CustomX509TrustManager")
+    internal class GuardedTrustManager(
+        private val platform: X509ExtendedTrustManager,
+        private val validatedChain: (Array<X509Certificate>, String, String) -> Array<X509Certificate>,
+    ) : X509ExtendedTrustManager() {
         override fun getAcceptedIssuers(): Array<X509Certificate> = platform.acceptedIssuers
         override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) = platform.checkClientTrusted(chain, authType)
         override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String, socket: Socket) = platform.checkClientTrusted(chain, authType, socket)
         override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String, engine: SSLEngine) = platform.checkClientTrusted(chain, authType, engine)
         override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
-            platform.checkServerTrusted(chain, authType)
-            rejectBlocked(chain)
+            // A context-less call cannot establish the intended TLS hostname. Fail closed.
+            throw CertificateException("TLS peer context required")
         }
         override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String, socket: Socket) {
             platform.checkServerTrusted(chain, authType, socket)
             val host = (socket as? SSLSocket)?.handshakeSession?.peerHost
                 ?: throw CertificateException("TLS peer context unavailable")
             // Inspect the validated/built chain too, including any cached intermediate certificates.
-            rejectBlocked(extensions.checkServerTrusted(chain, authType, host).toTypedArray())
+            rejectBlocked(validatedChain(chain, authType, host))
         }
         override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String, engine: SSLEngine) {
             platform.checkServerTrusted(chain, authType, engine)
             val host = engine.peerHost ?: throw CertificateException("TLS peer context unavailable")
-            rejectBlocked(extensions.checkServerTrusted(chain, authType, host).toTypedArray())
+            rejectBlocked(validatedChain(chain, authType, host))
         }
     }
 }

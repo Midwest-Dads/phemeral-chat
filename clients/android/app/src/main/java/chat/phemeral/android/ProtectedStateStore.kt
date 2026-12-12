@@ -12,10 +12,10 @@ import javax.crypto.SecretKey
 
 /** Android-specific key custody and directory durability. Never export a key or use backup storage. */
 internal object ProtectedStateStore {
-    fun open(context: Context): DurableStateFile {
-        val directory = File(context.noBackupFilesDir, "client-state-v1")
+    fun open(context: Context, name: String, alias: String, create: Boolean? = null): DurableStateFile {
+        require(name.matches(Regex("[a-z0-9-]{1,80}")) && alias.startsWith("phemeral.storage.client."))
+        val directory = File(context.noBackupFilesDir, name)
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val alias = "phemeral.storage.client.v1"
         val keys = object : StateKeys {
             override fun exists() = keyStore.containsAlias(alias)
             override fun existing() = keyStore.getKey(alias, null) as? SecretKey ?: error("Key unavailable")
@@ -39,7 +39,7 @@ internal object ProtectedStateStore {
             }
         }
         // Only a genuinely absent directory AND absent key is a first install. Any other mismatch fails.
-        val firstUse = !directory.exists() && !keys.exists()
+        val firstUse = create ?: (!directory.exists() && !keys.exists())
         return DurableStateFile.open(directory, keys, files, create = firstUse)
     }
 }
