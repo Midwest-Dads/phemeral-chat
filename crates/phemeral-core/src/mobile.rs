@@ -993,3 +993,29 @@ mod concurrency_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod review_regressions {
+    use super::*;
+    #[derive(Default)]struct Memory(Mutex<Vec<u8>>);
+    impl SecureStorage for Memory {
+        fn identity(&self)->Result<Vec<u8>>{Ok(format!("review-fixture:{:p}",self).into_bytes())}
+        fn load(&self)->Result<Vec<u8>>{Ok(self.0.lock().unwrap().clone())}
+        fn commit(&self,expected:[u8;32],bytes:&[u8])->Result<()>{let mut current=self.0.lock().unwrap();if hash(&current)!=expected{return Err(Error::Storage)}*current=bytes.to_vec();Ok(())}
+    }
+    fn scan(c:&mut MobileConversation,frames:Vec<Vec<u8>>)->Result<Vec<Vec<u8>>>{let mut result=vec![];for f in frames{let p=c.scan(&f)?;if !p.frames.is_empty(){result=p.frames}}Ok(result)}
+    #[test]
+    fn previous_bob_continuity_unfinished_final_and_secret_pruning(){
+        let sa=Arc::new(Memory::default());let sb=Arc::new(Memory::default());let mut a=MobileConversation::create(sa.clone()).unwrap();let mut b=MobileConversation::create(sb).unwrap();
+        let reply=scan(&mut b,a.begin_pairing(2,1).unwrap()).unwrap();let final_proof=scan(&mut a,reply).unwrap();assert_eq!(a.begin_pairing(1,1).err(),Some(Error::Pending));scan(&mut b,final_proof).unwrap();a.mark_peer_confirmed().unwrap();b.mark_peer_confirmed().unwrap();
+        let data=a.prepare("synthetic erase fixture").unwrap();b.open(&data).unwrap();assert!(a.state.epochs[0].erased(false,0));assert!(b.state.epochs[0].erased(false,0));let unspent=a.state.epochs[0].slot(false,1).unwrap().to_vec();
+        let offer_frames=a.begin_pairing(1,1).unwrap();let offer=a.state.pending.as_ref().unwrap().offer.clone();let attacker=LocalKeys::generate().unwrap();
+        let mut fake=Reply{offer_hash:hash(&offer.encode()),challenge:rnd().unwrap(),bob_relay:attacker.relay_public(),bob_peer:attacker.peer_public(),continuity:[0;32],auth:[0;32]};fake.auth=crypto::tag(&offer.control,&fake.transcript(&offer));
+        assert!(scan(&mut a,optical::split(&fake.encode()).unwrap()).is_err());
+        let reply=scan(&mut b,offer_frames).unwrap();let final_proof=scan(&mut a,reply).unwrap();assert!(a.status().unwrap().needs_peer_confirmation);assert!(a.begin_pairing(1,1).is_err());
+        drop(a);let mut a=MobileConversation::resume(sa.clone()).unwrap();assert!(a.begin_pairing(1,1).is_err());assert!(a.pairing_frames().unwrap()==final_proof);
+        scan(&mut b,final_proof).unwrap();assert!(a.state.epochs[0].offer.control==[0;32]);assert!(b.state.epochs[0].offer.control==[0;32]);assert!(a.state.epochs[0].slot(false,1).unwrap().as_slice()==unspent);
+        a.mark_peer_confirmed().unwrap();b.mark_peer_confirmed().unwrap();assert_eq!(b.open(&a.prepare("retained unspent").unwrap()).unwrap(),"retained unspent");
+        assert!(MobileConversation::resume(sa.clone()).is_err());*sa.0.lock().unwrap()=vec![];assert!(a.session_material().is_err());assert!(a.pairing_frames().is_err());
+    }
+}

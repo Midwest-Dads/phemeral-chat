@@ -491,10 +491,13 @@ mod tests {
         assert!(server.open(&client.seal(b"next").unwrap()).is_err());
         let (server2, _) = AuthServer::begin(&hello, origin).unwrap();
         assert!(server2.finish(&proof).is_err());
-        let (server3, response3) = AuthServer::begin(&hello, "wss://other.invalid").unwrap();
-        let (mut other, _) = AuthClient::start(&a, &d, 0, origin).unwrap();
+        let (mut other, other_hello) = AuthClient::start(&a, &d, 0, origin).unwrap();
+        let (server3, response3) = AuthServer::begin(&other_hello, "wss://other.invalid").unwrap();
         assert!(other.respond(&response3).is_err());
         drop(server3);
+        assert!(client.authenticated());
+        assert!(client.seal(&[0;MAX_PACKET]).is_err());
+        assert!(!client.authenticated());
         assert!(AuthClient::start(&a, &d, 1, origin).is_err());
         assert!(AuthServer::begin(&[0; 85], origin).is_err());
     }

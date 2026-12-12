@@ -363,3 +363,35 @@ fn process(c: &mut MobileConversation, n: &mut Network, packet: &[u8]) -> Result
         peer_ready: n.peer.as_ref().is_some_and(PeerSession::ready),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[derive(Default)]struct Memory(Mutex<Vec<u8>>);
+    impl MobileStorage for Memory {
+        fn identity(&self)->Result<Vec<u8>>{Ok(format!("ffi-fixture:{:p}",self).into_bytes())}
+        fn load(&self)->Result<Vec<u8>>{Ok(self.0.lock().unwrap().clone())}
+        fn commit(&self,expected:Vec<u8>,b:Vec<u8>)->Result<()>{let mut current=self.0.lock().unwrap();if phemeral_session::hash(&current).as_slice()!=expected{return Err(MobileError::Storage)}*current=b;Ok(())}
+    }
+    fn scan(c:&MobileClient,frames:Vec<Vec<u8>>)->Vec<Vec<u8>>{let generation=c.reset_scanner().unwrap();let mut output=vec![];for f in frames{let p=c.scan(generation,f).unwrap();if !p.frames.is_empty(){output=p.frames}}output}
+    fn pair()->(Arc<MobileClient>,Arc<MobileClient>){let a=MobileClient::create(Arc::new(Memory::default())).unwrap();let b=MobileClient::create(Arc::new(Memory::default())).unwrap();let reply=scan(&b,a.begin_pairing(2,1).unwrap());let final_proof=scan(&a,reply);scan(&b,final_proof);(a,b)}
+    #[test]
+    fn late_handshake_fails_without_polling_and_stale_camera_does_not_close_new_network(){
+        let(a,_)=pair();let old_scan=a.reset_scanner().unwrap();let start=a.connect_relay("wss://test.invalid".into()).unwrap();
+        assert!(matches!(a.scan(old_scan,vec![0]),Err(MobileError::Stale)));
+        assert_eq!(a.inner.lock().unwrap().network.as_ref().unwrap().generation,start.generation);
+        let(_,response)=phemeral_session::AuthServer::begin(&start.packet,"wss://test.invalid").unwrap();
+        a.inner.lock().unwrap().network.as_mut().unwrap().started=Instant::now()-Duration::from_secs(6);
+        assert!(a.relay_message(start.generation,response).is_err());assert!(a.inner.lock().unwrap().network.is_none());
+    }
+    #[test]
+    fn terminal_disconnect_is_not_lost_to_native_mutex_contention(){
+        let(a,_)=pair();let first=a.connect_relay("wss://test.invalid".into()).unwrap();
+        let guard=a.inner.lock().unwrap();a.network_closed(first.generation).unwrap();drop(guard);
+        assert!(a.lock().unwrap().network.is_none());
+        let second=a.connect_relay("wss://test.invalid".into()).unwrap();assert_ne!(first.generation,second.generation);
+        a.network_closed(first.generation).unwrap();assert_eq!(a.lock().unwrap().network.as_ref().unwrap().generation,second.generation);
+    }
+    #[test]
+    fn client_instances_do_not_reuse_network_or_scanner_generations(){let(a,b)=pair();let a_scan=a.reset_scanner().unwrap();let b_scan=b.reset_scanner().unwrap();assert_ne!(a_scan,b_scan);assert!(matches!(b.scan(a_scan,vec![0]),Err(MobileError::Stale)));let a_start=a.connect_relay("wss://test.invalid".into()).unwrap();let b_start=b.connect_relay("wss://test.invalid".into()).unwrap();assert_ne!(a_start.generation,b_start.generation);}
+}
