@@ -66,4 +66,14 @@ SIGTERM/interrupt: atomically withdraw readiness, stop registration, wake socket
 
 `PHR0`, `/v0/ws` and the listed events define this experimental transport version. Unrecognized versions fail closed. PHM0 is the shared message version; this change does not alter it. A future incompatible registration/authentication change requires explicit coordination and a versioned transition, not silent reinterpretation.
 
-Android/network integration is deferred pending parent/Android contract agreement and a dedicated capability provisioning API. Existing protocol, optical pairing, core storage and FFI source remain unchanged by this relay implementation.
+The parent and Android tasks have accepted this boundary for **synthetic testing only**. Existing protocol, optical pairing, core storage and FFI source remain unchanged by this relay implementation. Android currently has no networking or real pairing and does not depend on this relay.
+
+### Requirements before real-client integration
+
+- Review a versioned, domain-separated capability commitment bound to the relationship route and the capability owner's role. **Current PHR0 uses raw SHA256 and does not provide that commitment binding.** Agree a new/versioned registration contract rather than silently changing PHR0 semantics or treating the synthetic format as production-ready.
+- Preserve strict role/length checks and fail-closed cross-matching. A new connection must authenticate again; do not transfer readiness/authentication from a previous socket merely because the route ID is unchanged.
+- On disconnect or peer-offline notification, withdraw the client's chat/send readiness immediately. `/up` is process readiness, not a relationship's readiness; a peer disconnect must not make the whole relay unhealthy.
+- Generate and independently provision relay capabilities through the trusted optical exchange; never derive them from pad, message-authentication or pairing-control material. Credentials must never enter logs, URLs, diagnostics or persisted test artifacts.
+- **Do not enable real-client forwarding before optical confirmation is complete.** Relay registration/presence alone cannot establish pairing readiness or prove the intended peer's identity. Pending optical credentials must not activate a conversation.
+
+The parent and Android tasks must agree the provisioning, confirmation/readiness state machine and version transition before those shared APIs are implemented. These are explicit integration gates, not features added by this relay-only rebase.

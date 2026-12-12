@@ -23,9 +23,9 @@ jobs:
           ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
       - name: Install pinned Rust
-        run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+        run: rustup toolchain install 1.91.1 --profile minimal --component rustfmt,clippy
       - name: Select pinned Rust
-        run: rustup override set 1.100.1
+        run: rustup override set 1.91.1
       - name: Formatting and lint
         run: |
           cargo fmt --all --check

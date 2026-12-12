@@ -17,7 +17,7 @@ No application secret provisioning is needed to start the relay. Future per-rela
 
 ## Build and verification
 
-Pinned Rust **1.100.1** (crate MSRV 1.100), locked dependencies, digest-pinned Rust/Debian base images, reviewed commit-pinned Actions. Shared Rust CI still verifies the workspace; relay checks add focused Clippy/integration and container coverage without rerunning every workspace check unnecessarily.
+Pinned Rust **1.91.1**, matching the shared workspace/Android toolchain (crate MSRV 1.91.1), locked dependencies, digest-pinned Rust/Debian base images, reviewed commit-pinned Actions. Shared Rust CI still verifies the workspace; relay checks add focused Clippy/integration and container coverage without rerunning every workspace check unnecessarily.
 
 On Blacksmith (`blacksmith-2vcpu-ubuntu-2404`):
 
