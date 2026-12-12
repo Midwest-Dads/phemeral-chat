@@ -835,3 +835,45 @@ mod tests {
         frames.iter().any(|f| target.scan(f).is_err())
     }
 }
+
+#[cfg(test)]
+mod concurrency_tests {
+    use super::*;
+    use std::sync::{Barrier, Mutex, atomic::{AtomicBool, Ordering}};
+    struct Store { bytes: Mutex<Vec<u8>>, race: AtomicBool, barrier: Barrier }
+    impl SecureStorage for Store {
+        fn load(&self) -> Result<Vec<u8>> {
+            let b = self.bytes.lock().unwrap().clone();
+            if self.race.load(Ordering::SeqCst) { self.barrier.wait(); }
+            Ok(b)
+        }
+        fn commit(&self, expected: [u8;32], b: &[u8]) -> Result<()> {
+            let mut current = self.bytes.lock().unwrap();
+            if hash(&current) != expected { return Err(Error::Storage); }
+            *current = b.to_vec(); Ok(())
+        }
+    }
+    fn frames(target: &mut MobileConversation, input: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+        let mut output = vec![];
+        for f in input { let p = target.scan(&f).unwrap(); if !p.frames.is_empty() { output = p.frames; } }
+        output
+    }
+    #[test]
+    fn truly_concurrent_handles_cannot_release_the_same_slot() {
+        let make = || Arc::new(Store { bytes: Mutex::new(vec![]), race: AtomicBool::new(false), barrier: Barrier::new(2) });
+        let sa = make(); let sb = make();
+        let mut a = MobileConversation::create(sa.clone()).unwrap();
+        let mut b = MobileConversation::create(sb).unwrap();
+        let reply = frames(&mut b, a.begin_pairing(2,1).unwrap());
+        let final_proof = frames(&mut a, reply); frames(&mut b, final_proof);
+        let mut second = MobileConversation::resume(sa.clone()).unwrap();
+        sa.race.store(true, Ordering::SeqCst);
+        let first = std::thread::spawn(move || a.prepare("synthetic race one"));
+        let second = std::thread::spawn(move || second.prepare("synthetic race two"));
+        let results = [first.join().unwrap(), second.join().unwrap()];
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert_eq!(results.iter().filter(|r| **r == Err(Error::Storage)).count(), 1);
+        sa.race.store(false, Ordering::SeqCst);
+        assert_eq!(MobileConversation::resume(sa).unwrap().status().unwrap().remaining, 1);
+    }
+}

@@ -203,11 +203,11 @@ impl Relay {
         if pair[role].is_some() {
             return Err(());
         }
-        if let Some(other) = &pair[1 - role] {
-            if other.outgoing.try_send(vec![PRESENCE, 1]).is_err() {
-                other.cancel.send_replace(true);
-                return Err(());
-            }
+        if let Some(other) = &pair[1 - role]
+            && other.outgoing.try_send(vec![PRESENCE, 1]).is_err()
+        {
+            other.cancel.send_replace(true);
+            return Err(());
         }
         let online = pair[1 - role].is_some();
         // The new queue is empty; registration always precedes its first presence/data event.
