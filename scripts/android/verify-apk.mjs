@@ -31,8 +31,10 @@ const allowedPermission = 'chat.phemeral.android.DYNAMIC_RECEIVER_NOT_EXPORTED_P
 assert(permissions.every(p => p === allowedPermission), 'The foundation APK must not request service/device permissions');
 const entries = run('unzip', ['-Z1', apk]).trim().split('\n');
 const libraries = entries.filter(x => /^lib\/.+\.so$/.test(x));
-assert(libraries.length === 2 && libraries.includes('lib/arm64-v8a/libphemeral_ffi.so') &&
-    libraries.includes('lib/arm64-v8a/libjnidispatch.so'), 'Unexpected native libraries');
+const expectedLibraries = ['lib/arm64-v8a/libphemeral_ffi.so', 'lib/arm64-v8a/libjnidispatch.so',
+    'lib/arm64-v8a/libandroidx.graphics.path.so']; // Locked AndroidX graphics-path 1.0.1, required by Compose.
+assert(libraries.length === expectedLibraries.length && expectedLibraries.every(lib => libraries.includes(lib)),
+    'Unexpected native libraries: ' + JSON.stringify(libraries));
 const temporary = mkdtempSync(join(tmpdir(), 'phemeral-elf-'));
 try {
     for (const entry of libraries) {
@@ -49,7 +51,7 @@ const metadata = {
     applicationId: pkg[1], versionName: version, versionCode: Number(code), certificateSha256: fingerprint,
     sourceSha: process.env.EXPECTED_SOURCE_SHA || process.env.GITHUB_SHA,
     buildRunId: process.env.CANDIDATE_RUN_ID || process.env.GITHUB_RUN_ID,
-    abi: ['arm64-v8a'], minSdk: 28, targetSdk: 36, debuggable: false,
+    abi: ['arm64-v8a'], nativeLibraries: libraries, minSdk: 28, targetSdk: 36, debuggable: false,
     environment: 'offline-synthetic-shell', independentSecurityReview: false,
     toolchain: { rust: '1.91.1', uniffi: '0.29.4', jdk: '17', gradle: '8.13', agp: '8.13.2', kotlin: '2.2.21', ndk: '28.2.13676358' },
 };

@@ -26,6 +26,7 @@ aapt)
 unzip)
   if [ "$1" = '-Z1' ]; then
     printf 'lib/arm64-v8a/libphemeral_ffi.so\\nlib/arm64-v8a/libjnidispatch.so\\n'
+    if [ "\${TEST_MISSING_GRAPHICS:-0}" = 0 ]; then echo 'lib/arm64-v8a/libandroidx.graphics.path.so'; fi
     if [ "\${TEST_EXTRA_LIB:-0}" = 1 ]; then echo 'lib/x86_64/unknown.so'; fi
   else printf 'synthetic-elf'; fi
   ;;
@@ -68,6 +69,7 @@ for (const [label, options] of [
     ['debuggable APK', { TEST_DEBUG: '1' }],
     ['network permission in offline shell', { TEST_NETWORK: '1' }],
     ['unknown native library', { TEST_EXTRA_LIB: '1' }],
+    ['missing required graphics library', { TEST_MISSING_GRAPHICS: '1' }],
     ['bad ELF alignment', { TEST_ALIGNMENT: '0x1000' }],
     ['zip alignment failure', { TEST_ZIPALIGN_EXIT: '1' }],
 ]) test(`reject ${label}`, () => assert.notEqual(verify(options).status, 0));
