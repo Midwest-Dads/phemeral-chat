@@ -538,6 +538,30 @@ mod tests {
         assert!(AuthServer::begin(&[0; 85], origin).is_err());
     }
     #[test]
+    fn server_rejects_valid_noise_proof_with_unadvertised_static_key() {
+        let (_, _, descriptor) = pair();
+        let rogue = LocalKeys::generate().unwrap();
+        for role in [0, 1] {
+            let prologue = auth_prologue(&descriptor, role, "wss://test.invalid").unwrap();
+            // Bypass the honest AuthClient guard: the server must enforce key
+            // authorization even when a malicious initiator completes valid Noise.
+            let mut handshake = Builder::new(AUTH.parse().unwrap())
+                .local_private_key(&rogue.relay)
+                .unwrap()
+                .prologue(&prologue)
+                .unwrap()
+                .build_initiator()
+                .unwrap();
+            let mut hello = descriptor.encode();
+            hello.push(role);
+            hello.extend(write_empty(&mut handshake).unwrap());
+            let (server, response) = AuthServer::begin(&hello, "wss://test.invalid").unwrap();
+            read_empty(&mut handshake, &response).unwrap();
+            let proof = write_empty(&mut handshake).unwrap();
+            assert!(server.finish(&proof).is_err());
+        }
+    }
+    #[test]
     fn peer_requires_fresh_post_handshake_confirmation_and_rejects_old_transcripts() {
         let (a, b, d) = pair();
         let commitment = random().unwrap();
