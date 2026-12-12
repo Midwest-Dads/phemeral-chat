@@ -1,0 +1,15 @@
+name: Relay checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: relay-check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  relay:
+    uses: ./.github/workflows/relay-build.yml
+    with:
+      upload_image: true

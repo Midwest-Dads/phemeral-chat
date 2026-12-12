@@ -1,0 +1,75 @@
+name: Relay build and test
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        type: string
+        default: ''
+      upload_image:
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 25
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
+      - name: Install pinned Rust
+        run: rustup toolchain install 1.91.1 --profile minimal --component rustfmt,clippy
+      - name: Select pinned Rust
+        run: rustup override set 1.91.1
+      - name: Formatting and lint
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked -p phemeral-relay --all-targets -- -D warnings
+      - name: Relay and synthetic interoperability tests
+        run: cargo test --locked -p phemeral-relay -- --test-threads=1
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Build Linux amd64 candidate
+        run: |
+          sha=$(git rev-parse HEAD)
+          echo "SOURCE_SHA=$sha" >> "$GITHUB_ENV"
+          docker buildx build --platform linux/amd64 --provenance=false --load \
+            --build-arg "SOURCE_REVISION=$sha" --tag "relay-candidate:$sha" .
+      - name: Verify exact candidate container
+        run: bash scripts/ci/relay-smoke.sh "relay-candidate:$SOURCE_SHA"
+      - name: Save tested image bytes
+        if: inputs.upload_image
+        run: |
+          docker save --output relay-image.tar "relay-candidate:$SOURCE_SHA"
+          jq -n --arg sha "$SOURCE_SHA" \
+            --arg run "https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --arg id "$(docker image inspect --format '{{.Id}}' "relay-candidate:$SOURCE_SHA")" \
+            '{source_commit:$sha,workflow_run:$run,image_id:$id,platform:"linux/amd64",contract:"relay-v0-synthetic"}' > relay-build.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: inputs.upload_image
+        with:
+          name: relay-candidate
+          path: |
+            relay-image.tar
+            relay-build.json
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+      - name: Capture verification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: relay-verification
+          path: |
+            relay-container.log
+            relay-resources.txt
+          retention-days: 14
+      - name: Summarize verification
+        run: |
+          echo '### Relay container verification' >> "$GITHUB_STEP_SUMMARY"
+          echo "Source: $SOURCE_SHA; platform: linux/amd64; synthetic data only." >> "$GITHUB_STEP_SUMMARY"
+          cat relay-resources.txt >> "$GITHUB_STEP_SUMMARY"
