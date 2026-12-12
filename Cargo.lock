@@ -1175,6 +1175,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]
@@ -1215,10 +1216,10 @@ dependencies = [
  "axum",
  "futures-util",
  "phemeral-core",
+ "phemeral-ffi",
  "phemeral-protocol",
+ "phemeral-session",
  "reqwest",
- "sha2 0.10.9",
- "subtle",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.28.0",

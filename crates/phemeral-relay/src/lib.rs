@@ -195,8 +195,15 @@ impl Relay {
         })
     }
     // Only called after a complete proof-of-possession handshake.
-    fn register(&self, descriptor: &Descriptor, role: usize, peer: Peer) -> Result<Registration, ()> {
-        if !self.is_ready() || !descriptor.valid() || role > 1 { return Err(()); }
+    fn register(
+        &self,
+        descriptor: &Descriptor,
+        role: usize,
+        peer: Peer,
+    ) -> Result<Registration, ()> {
+        if !self.is_ready() || !descriptor.valid() || role > 1 {
+            return Err(());
+        }
         let id = descriptor.route();
         let mut routes = self.0.routes.lock().unwrap();
         let pair = routes.0.entry(id).or_default();
@@ -243,7 +250,9 @@ struct Registration {
 }
 impl Registration {
     fn forward(&self, bytes: Vec<u8>) -> Result<(), ()> {
-        if !(3..=513).contains(&bytes.len()) || bytes[0] != FORWARD || !matches!(bytes[1], 1..=3) { return Err(()); }
+        if !(3..=513).contains(&bytes.len()) || bytes[0] != FORWARD || !matches!(bytes[1], 1..=3) {
+            return Err(());
+        }
         let routes = self.relay.0.routes.lock().unwrap();
         let pair = routes.0.get(&self.id).ok_or(())?;
         let own = pair[self.role].as_ref().ok_or(())?;
@@ -302,11 +311,26 @@ async fn upgrade(
 async fn send(socket: &mut WebSocket, message: Message, limit: Duration) -> bool {
     matches!(timeout(limit, socket.send(message)).await, Ok(Ok(())))
 }
-async fn authenticate(socket: &mut WebSocket, config: &Config) -> Option<(Descriptor, u8, Channel)> {
-    let Message::Binary(hello) = socket.next().await?.ok()? else { return None; };
+async fn authenticate(
+    socket: &mut WebSocket,
+    config: &Config,
+) -> Option<(Descriptor, u8, Channel)> {
+    let Message::Binary(hello) = socket.next().await?.ok()? else {
+        return None;
+    };
     let (server, response) = AuthServer::begin(&hello, &config.origin).ok()?;
-    if !send(socket, Message::Binary(response.into()), config.write_timeout).await { return None; }
-    let Message::Binary(proof) = socket.next().await?.ok()? else { return None; };
+    if !send(
+        socket,
+        Message::Binary(response.into()),
+        config.write_timeout,
+    )
+    .await
+    {
+        return None;
+    }
+    let Message::Binary(proof) = socket.next().await?.ok()? else {
+        return None;
+    };
     server.finish(&proof).ok()
 }
 async fn connection(relay: Relay, mut socket: WebSocket, _lease: Lease) {
@@ -315,7 +339,9 @@ async fn connection(relay: Relay, mut socket: WebSocket, _lease: Lease) {
     if *shutdown.borrow() {
         return;
     }
-    let Ok(permit) = relay.0.handshakes.try_acquire() else { return; };
+    let Ok(permit) = relay.0.handshakes.try_acquire() else {
+        return;
+    };
     let authenticated = tokio::select! {
         biased;
         _ = shutdown.changed() => return,
@@ -323,13 +349,19 @@ async fn connection(relay: Relay, mut socket: WebSocket, _lease: Lease) {
     };
     drop(permit);
     let Some((descriptor, role, mut channel)) = authenticated else {
-        relay.0.rejected_registrations.fetch_add(1, Ordering::Relaxed);
+        relay
+            .0
+            .rejected_registrations
+            .fetch_add(1, Ordering::Relaxed);
         let _ = send(&mut socket, Message::Close(None), config.write_timeout).await;
         return;
     };
     let (tx, mut rx) = mpsc::channel(config.queue_size);
     let (cancel, mut cancelled) = watch::channel(false);
-    let peer = Peer { outgoing: tx, cancel };
+    let peer = Peer {
+        outgoing: tx,
+        cancel,
+    };
     let Some(registration) = relay.register(&descriptor, role as usize, peer).ok() else {
         relay
             .0
@@ -445,7 +477,14 @@ mod tests {
     }
     fn descriptor() -> Descriptor {
         use phemeral_session::{LocalKeys, random};
-        Descriptor { nonce: random().unwrap(), epoch: 1, keys: [LocalKeys::generate().unwrap().relay_public(), LocalKeys::generate().unwrap().relay_public()] }
+        Descriptor {
+            nonce: random().unwrap(),
+            epoch: 1,
+            keys: [
+                LocalKeys::generate().unwrap().relay_public(),
+                LocalKeys::generate().unwrap().relay_public(),
+            ],
+        }
     }
     #[test]
     fn bounded_queue_cancels_slow_peer_and_cleanup_is_complete() {

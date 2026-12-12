@@ -6,17 +6,51 @@ use phemeral_optical::{self as optical, Scan};
 use phemeral_protocol::{self as wire, Header};
 use phemeral_session::{Descriptor, LocalKeys, hash, random, valid_public};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex, OnceLock},
+};
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+static AUTHORITIES: OnceLock<Mutex<HashSet<[u8; 32]>>> = OnceLock::new();
+struct Authority([u8; 32]);
+impl Authority {
+    fn claim(store: &dyn SecureStorage) -> Result<Arc<Self>> {
+        let id = store.identity()?;
+        if id.is_empty() || id.len() > 4096 {
+            return Err(Error::Storage);
+        }
+        let id = hash(&id);
+        if !AUTHORITIES
+            .get_or_init(Default::default)
+            .lock()
+            .map_err(|_| Error::Storage)?
+            .insert(id)
+        {
+            return Err(Error::Storage);
+        }
+        Ok(Arc::new(Self(id)))
+    }
+}
+impl Drop for Authority {
+    fn drop(&mut self) {
+        if let Ok(mut ids) = AUTHORITIES.get_or_init(Default::default).lock() {
+            ids.remove(&self.0);
+        }
+    }
+}
 
 const MAX_STATE: usize = 12_000_000;
 /// Single-writer platform callback. Empty load is legal only for explicit creation.
 /// Must not reenter the owning client or return before encrypted durable commit.
 pub trait SecureStorage: Send + Sync {
+    /// Stable installation-local store identity. Never sent to the relay.
+    fn identity(&self) -> Result<Vec<u8>>;
     fn load(&self) -> Result<Vec<u8>>;
     /// Atomically compare SHA256(current plaintext) and commit under the same exclusive lock.
-    fn commit(&self, expected_hash: [u8;32], plaintext: &[u8]) -> Result<()>;
+    fn commit(&self, expected_hash: [u8; 32], plaintext: &[u8]) -> Result<()>;
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 #[serde(deny_unknown_fields)]
 struct Offer {
     id: [u8; 16],
@@ -127,6 +161,7 @@ struct Reply {
     challenge: [u8; 32],
     bob_relay: [u8; 32],
     bob_peer: [u8; 32],
+    continuity: [u8; 32],
     auth: [u8; 32],
 }
 impl Reply {
@@ -140,11 +175,12 @@ impl Reply {
     }
     fn encode(&self) -> Vec<u8> {
         let mut b = self.unsigned();
+        b.extend(self.continuity);
         b.extend(self.auth);
         b
     }
     fn parse(b: &[u8]) -> Result<Self> {
-        if b.len() != 165 || &b[..5] != b"PHO1\x01" {
+        if b.len() != 197 || &b[..5] != b"PHO1\x01" {
             return Err(Error::Rejected);
         }
         Ok(Self {
@@ -152,26 +188,51 @@ impl Reply {
             challenge: b[37..69].try_into().unwrap(),
             bob_relay: b[69..101].try_into().unwrap(),
             bob_peer: b[101..133].try_into().unwrap(),
-            auth: b[133..165].try_into().unwrap(),
+            continuity: b[133..165].try_into().unwrap(),
+            auth: b[165..197].try_into().unwrap(),
         })
     }
     fn transcript(&self, o: &Offer) -> Vec<u8> {
         let mut b = domain(b"Phemeral/optical-reply/v1\0", &o.encode());
         b.extend(self.unsigned());
+        b.extend(self.continuity);
         b
     }
-    fn valid(&self, o: &Offer) -> bool {
+    fn continuity_transcript(&self, o: &Offer) -> Vec<u8> {
+        let mut b = domain(b"Phemeral/previous-Bob/rotation/v1\0", &o.encode());
+        b.extend(self.unsigned());
+        b
+    }
+    fn valid(&self, o: &Offer, previous: Option<&Epoch>) -> bool {
         let keys = [o.alice_relay, o.alice_peer, self.bob_relay, self.bob_peer];
         self.challenge != [0; 32]
             && self.offer_hash == hash(&o.encode())
             && keys.iter().all(valid_public)
             && (0..4).all(|i| (0..i).all(|j| keys[i] != keys[j]))
             && crypto::verified(&o.control, &self.transcript(o), &self.auth)
+            && match previous {
+                None => o.generation == 1 && self.continuity == [0; 32],
+                Some(p) => {
+                    o.previous == p.commitment()
+                        && crypto::verified(
+                            &p.offer.control,
+                            &self.continuity_transcript(o),
+                            &self.continuity,
+                        )
+                }
+            }
     }
     fn verify_final(&self, o: &Offer, packet: &[u8]) -> bool {
-        if packet.len() != 101 || &packet[..5] != b"PHO1\x02" || packet[5..37] != hash(&o.encode()) || packet[37..69] != hash(&self.encode()) { return false; }
+        if packet.len() != 101
+            || &packet[..5] != b"PHO1\x02"
+            || packet[5..37] != hash(&o.encode())
+            || packet[37..69] != hash(&self.encode())
+        {
+            return false;
+        }
         let mut transcript = domain(b"Phemeral/optical-final/v1\0", &o.encode());
-        transcript.extend(self.encode()); transcript.extend(&packet[..69]);
+        transcript.extend(self.encode());
+        transcript.extend(&packet[..69]);
         crypto::verified(&o.control, &transcript, &packet[69..])
     }
     fn final_packet(&self, o: &Offer) -> Vec<u8> {
@@ -192,12 +253,27 @@ struct Epoch {
     reply: Reply,
     next: u16,
     seen: Vec<bool>,
+    offer_hash: [u8; 32],
+    final_packet: Vec<u8>,
 }
 impl Epoch {
     fn commitment(&self) -> [u8; 32] {
-        let mut b = domain(b"Phemeral/confirmed-pair/v1\0", &self.offer.encode());
-        b.extend(self.reply.encode());
+        let mut b = domain(b"Phemeral/confirmed-pair/v1\0", &self.offer_hash);
+        b.extend(hash(&self.reply.encode()));
         hash(&b)
+    }
+    fn erased(&self, to_alice: bool, index: u16) -> bool {
+        self.slot(to_alice, index).is_ok_and(|s| s == &[0; SLOT])
+    }
+    fn erase_slot(&mut self, to_alice: bool, index: u16) {
+        let offset = (usize::from(index)
+            + if to_alice {
+                usize::from(self.offer.counts[0])
+            } else {
+                0
+            })
+            * SLOT;
+        self.offer.material[offset..offset + SLOT].zeroize();
     }
     fn slot(&self, to_alice: bool, index: u16) -> Result<&[u8; SLOT]> {
         if index >= self.offer.counts[to_alice as usize] {
@@ -235,6 +311,7 @@ struct State {
     epochs: Vec<Epoch>,
     keys: Option<LocalKeys>,
     pending: Option<Pending>,
+    awaiting_peer: bool,
 }
 impl Default for State {
     fn default() -> Self {
@@ -246,6 +323,7 @@ impl Default for State {
             epochs: vec![],
             keys: None,
             pending: None,
+            awaiting_peer: false,
         }
     }
 }
@@ -264,14 +342,52 @@ impl State {
             return self.epochs.is_empty() && self.keys.is_none() && self.pending.is_none();
         }
         let role = self.role.unwrap() as usize;
-        let mut previous = None;
-        for e in &self.epochs {
-            if !e.offer.valid_after(previous)
-                || !e.reply.valid(&e.offer)
-                || e.next > e.offer.counts[role]
-                || e.seen.len() != usize::from(e.offer.counts[1 - role])
+        let mut previous: Option<&Epoch> = None;
+        // AEAD authenticates committed snapshots. Public ceremony commitments survive
+        // pruning; never retain spent pads merely to re-MAC historical offers.
+        for (position, e) in self.epochs.iter().enumerate() {
+            let o = &e.offer;
+            let keys = [
+                o.alice_relay,
+                o.alice_peer,
+                e.reply.bob_relay,
+                e.reply.bob_peer,
+            ];
+            let chain = match previous {
+                None => o.generation == 1 && o.previous == [0; 32],
+                Some(p) => {
+                    o.generation == p.offer.generation + 1
+                        && o.id == p.offer.id
+                        && o.previous == p.commitment()
+                        && o.nonce != p.offer.nonce
+                }
+            };
+            if !chain
+                || o.id == [0; 16]
+                || o.nonce == [0; 32]
+                || material_size(o.counts) != Ok(o.material.len())
+                || !keys.iter().all(valid_public)
+                || !(0..4).all(|i| (0..i).all(|j| keys[i] != keys[j]))
+                || e.reply.offer_hash != e.offer_hash
+                || e.next > o.counts[role]
+                || e.seen.len() != usize::from(o.counts[1 - role])
+                || e.final_packet.len() != 101
+                || &e.final_packet[..5] != b"PHO1\x02"
+                || e.final_packet[5..37] != e.offer_hash
+                || e.final_packet[37..69] != hash(&e.reply.encode())
+                || (position + 1 == self.epochs.len()) != (o.control != [0; 32])
             {
                 return false;
+            }
+            for index in 0..e.next {
+                if !e.erased(role == 1, index) {
+                    return false;
+                }
+            }
+            for (index, seen) in e.seen.iter().enumerate() {
+                if *seen && !e.erased(role == 0, index as u16) {
+                    return false;
+                }
             }
             previous = Some(e);
         }
@@ -305,7 +421,7 @@ impl State {
                     return false;
                 }
             } else if !p.reply.as_ref().is_some_and(|r| {
-                r.valid(&p.offer)
+                r.valid(&p.offer, previous)
                     && r.bob_relay == p.keys.relay_public()
                     && r.bob_peer == p.keys.peer_public()
             }) {
@@ -320,11 +436,19 @@ impl State {
         let role = self.role.unwrap() as usize;
         let seen = vec![false; usize::from(p.offer.counts[1 - role])];
         self.keys = Some(p.keys);
+        let offer_hash = hash(&p.offer.encode());
+        let final_packet = reply.final_packet(&p.offer);
+        for e in &mut self.epochs {
+            e.offer.control.zeroize();
+        }
+        self.awaiting_peer = true;
         self.epochs.push(Epoch {
             offer: p.offer,
             reply,
             next: 0,
             seen,
+            offer_hash,
+            final_packet,
         });
     }
 }
@@ -332,6 +456,7 @@ pub struct MobileStatus {
     pub phase: String,
     pub role: u8,
     pub remaining: u64,
+    pub needs_peer_confirmation: bool,
 }
 pub struct PairingUpdate {
     pub received: u32,
@@ -347,6 +472,7 @@ pub struct SessionMaterial {
     pub commitment: [u8; 32],
 }
 pub struct MobileConversation {
+    _authority: Arc<Authority>,
     store: Arc<dyn SecureStorage>,
     state: State,
     fingerprint: [u8; 32],
@@ -355,6 +481,7 @@ pub struct MobileConversation {
 }
 impl MobileConversation {
     pub fn create(store: Arc<dyn SecureStorage>) -> Result<Self> {
+        let authority = Authority::claim(store.as_ref())?;
         if !store.load()?.is_empty() {
             return Err(Error::Storage);
         }
@@ -362,6 +489,7 @@ impl MobileConversation {
         let bytes = serde_json::to_vec(&state).map_err(|_| Error::Storage)?;
         store.commit(hash(&[]), &bytes)?;
         Ok(Self {
+            _authority: authority,
             store,
             state,
             fingerprint: hash(&bytes),
@@ -370,6 +498,7 @@ impl MobileConversation {
         })
     }
     pub fn resume(store: Arc<dyn SecureStorage>) -> Result<Self> {
+        let authority = Authority::claim(store.as_ref())?;
         let bytes = store.load()?;
         if bytes.is_empty() || bytes.len() > MAX_STATE {
             return Err(Error::Storage);
@@ -379,6 +508,7 @@ impl MobileConversation {
             return Err(Error::Storage);
         }
         Ok(Self {
+            _authority: authority,
             store,
             state,
             fingerprint: hash(&bytes),
@@ -420,10 +550,18 @@ impl MobileConversation {
         self.state = next;
         Ok(output)
     }
-    pub fn status(&self) -> Result<MobileStatus> {
+    fn ensure_current(&self) -> Result<()> {
         if self.poisoned {
             return Err(Error::Storage);
         }
+        let bytes = self.store.load()?;
+        if bytes.len() > MAX_STATE || hash(&bytes) != self.fingerprint {
+            return Err(Error::Storage);
+        }
+        Ok(())
+    }
+    pub fn status(&self) -> Result<MobileStatus> {
+        self.ensure_current()?;
         let phase = if self.state.deleted {
             "deleted"
         } else if let Some(p) = &self.state.pending {
@@ -448,12 +586,13 @@ impl MobileConversation {
             phase: phase.into(),
             role,
             remaining,
+            needs_peer_confirmation: self.state.awaiting_peer,
         })
     }
     pub fn begin_pairing(&mut self, alice: u16, bob: u16) -> Result<Vec<Vec<u8>>> {
         let size = material_size([alice, bob])?;
         self.transact(|s| {
-            if s.deleted || s.pending.is_some() || s.role == Some(1) {
+            if s.deleted || s.pending.is_some() || s.role == Some(1) || s.awaiting_peer {
                 return Err(Error::Pending);
             }
             if s.epochs.len() >= 32 {
@@ -494,7 +633,8 @@ impl MobileConversation {
         self.pairing_frames()
     }
     pub fn pairing_frames(&self) -> Result<Vec<Vec<u8>>> {
-        if self.poisoned || self.state.deleted {
+        self.ensure_current()?;
+        if self.state.deleted {
             return Err(Error::Storage);
         }
         let bytes = if let Some(p) = &self.state.pending {
@@ -505,7 +645,7 @@ impl MobileConversation {
             }
         } else if self.state.role == Some(0) {
             let e = self.state.epochs.last().ok_or(Error::NotPaired)?;
-            e.reply.final_packet(&e.offer)
+            e.final_packet.clone()
         } else {
             return Ok(vec![]);
         };
@@ -551,7 +691,14 @@ impl MobileConversation {
                             bob_relay: keys.relay_public(),
                             bob_peer: keys.peer_public(),
                             auth: [0; 32],
+                            continuity: [0; 32],
                         };
+                        if let Some(previous) = s.epochs.last() {
+                            reply.continuity = crypto::tag(
+                                &previous.offer.control,
+                                &reply.continuity_transcript(&offer),
+                            );
+                        }
                         reply.auth = crypto::tag(&offer.control, &reply.transcript(&offer));
                         s.role = Some(1);
                         s.pending = Some(Pending {
@@ -574,7 +721,7 @@ impl MobileConversation {
                             };
                         }
                         let p = s.pending.take().ok_or(Error::Rejected)?;
-                        if !reply.valid(&p.offer) {
+                        if !reply.valid(&p.offer, s.epochs.last()) {
                             return Err(Error::Rejected);
                         }
                         s.append(p, reply);
@@ -588,7 +735,7 @@ impl MobileConversation {
                             return if s
                                 .epochs
                                 .last()
-                                .is_some_and(|e| e.reply.verify_final(&e.offer, &bytes))
+                                .is_some_and(|e| hash(&e.final_packet) == hash(&bytes))
                             {
                                 Ok(true)
                             } else {
@@ -615,9 +762,7 @@ impl MobileConversation {
         }
     }
     pub fn session_material(&self) -> Result<SessionMaterial> {
-        if self.poisoned {
-            return Err(Error::Storage);
-        }
+        self.ensure_current()?;
         if self.state.deleted || self.state.pending.is_some() {
             return Err(Error::Pending);
         }
@@ -639,11 +784,24 @@ impl MobileConversation {
             commitment: e.commitment(),
         })
     }
+    /// Only invoke after fresh peer READY/ACK proves the peer's confirmed epoch.
+    pub fn mark_peer_confirmed(&mut self) -> Result<()> {
+        if self.state.awaiting_peer {
+            self.transact(|s| {
+                if s.pending.is_some() || s.epochs.is_empty() {
+                    return Err(Error::Pending);
+                }
+                s.awaiting_peer = false;
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
     /// Caller must enforce fresh authenticated peer readiness before invoking this.
     pub fn prepare(&mut self, text: &str) -> Result<Vec<u8>> {
         let frame = wire::encode(text).ok_or(Error::Invalid)?;
         self.transact(|s| {
-            if s.deleted || s.pending.is_some() {
+            if s.deleted || s.pending.is_some() || s.awaiting_peer {
                 return Err(Error::Pending);
             }
             let role = s.role.ok_or(Error::NotPaired)? as usize;
@@ -660,7 +818,9 @@ impl MobileConversation {
                 to_alice: role == 1,
                 index,
             };
-            Ok(crypto::seal(header, e.slot(role == 1, index)?, frame))
+            let envelope = crypto::seal(header, e.slot(role == 1, index)?, frame);
+            e.erase_slot(role == 1, index);
+            Ok(envelope)
         })
     }
     pub fn open(&mut self, bytes: &[u8]) -> Result<String> {
@@ -684,6 +844,7 @@ impl MobileConversation {
             }
             let text = crypto::open(e.slot(h.to_alice, h.index)?, bytes).ok_or(Error::Rejected)?;
             e.seen[index] = true;
+            e.erase_slot(h.to_alice, h.index);
             Ok(text)
         })
     }
@@ -712,12 +873,17 @@ mod tests {
         fault: Mutex<u8>,
     }
     impl SecureStorage for Memory {
+        fn identity(&self) -> Result<Vec<u8>> {
+            Ok(format!("memory:{:p}", self).into_bytes())
+        }
         fn load(&self) -> Result<Vec<u8>> {
             Ok(self.bytes.lock().unwrap().clone())
         }
-        fn commit(&self, expected_hash: [u8;32], b: &[u8]) -> Result<()> {
+        fn commit(&self, expected_hash: [u8; 32], b: &[u8]) -> Result<()> {
             let mut current = self.bytes.lock().unwrap();
-            if hash(&current) != expected_hash { return Err(Error::Storage); }
+            if hash(&current) != expected_hash {
+                return Err(Error::Storage);
+            }
             let fault = *self.fault.lock().unwrap();
             if fault == 1 {
                 return Err(Error::Storage);
@@ -756,6 +922,9 @@ mod tests {
         let final_frames = scan_all(a, reply).frames;
         assert!(b.session_material().is_err());
         assert!(scan_all(b, final_frames).complete);
+        // Test fixture simulates the separately tested fresh READY/ACK exchange.
+        a.mark_peer_confirmed().unwrap();
+        b.mark_peer_confirmed().unwrap();
     }
     #[test]
     fn message_accounting_survives_rotation_and_resume() {
@@ -785,27 +954,30 @@ mod tests {
         assert_eq!(a.prepare("not released"), Err(Error::Storage));
         assert!(a.status().is_err());
         *sa.fault.lock().unwrap() = 0;
+        drop(a);
         let mut a = MobileConversation::resume(sa.clone()).unwrap();
         assert_eq!(a.status().unwrap().remaining, 2);
         *sa.fault.lock().unwrap() = 2;
         assert_eq!(a.prepare("burned"), Err(Error::Storage));
         *sa.fault.lock().unwrap() = 0;
+        drop(a);
         let mut a = MobileConversation::resume(sa).unwrap();
         assert_eq!(a.status().unwrap().remaining, 1);
         let frame = a.prepare("receive barrier").unwrap();
         *sb.fault.lock().unwrap() = 2;
         assert_eq!(b.open(&frame), Err(Error::Storage));
         *sb.fault.lock().unwrap() = 0;
+        drop(b);
         let mut b = MobileConversation::resume(sb).unwrap();
         assert_eq!(b.open(&frame), Err(Error::Rejected));
     }
     #[test]
     fn stale_handles_tombstones_and_corruption_fail_closed() {
         let (mut a, _, sa, _) = pair();
-        let mut stale = MobileConversation::resume(sa.clone()).unwrap();
+        assert!(MobileConversation::resume(sa.clone()).is_err());
         a.prepare("spend").unwrap();
-        assert_eq!(stale.prepare("reuse"), Err(Error::Storage));
         a.delete().unwrap();
+        drop(a);
         assert!(
             MobileConversation::resume(sa.clone())
                 .unwrap()
@@ -821,6 +993,7 @@ mod tests {
         let (mut a, mut b, _, sb) = pair();
         let original = a.begin_pairing(1, 1).unwrap();
         let reply = scan_all(&mut b, original.clone()).frames;
+        drop(b);
         let mut b = MobileConversation::resume(sb).unwrap();
         assert_eq!(reply, b.pairing_frames().unwrap());
         let final_frames = scan_all(&mut a, reply.clone()).frames;
@@ -839,41 +1012,179 @@ mod tests {
 #[cfg(test)]
 mod concurrency_tests {
     use super::*;
-    use std::sync::{Barrier, Mutex, atomic::{AtomicBool, Ordering}};
-    struct Store { bytes: Mutex<Vec<u8>>, race: AtomicBool, barrier: Barrier }
+    use std::sync::{
+        Barrier, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+    struct Store {
+        bytes: Mutex<Vec<u8>>,
+        race: AtomicBool,
+        barrier: Barrier,
+    }
     impl SecureStorage for Store {
+        fn identity(&self) -> Result<Vec<u8>> {
+            Ok(format!("race:{:p}", self).into_bytes())
+        }
         fn load(&self) -> Result<Vec<u8>> {
             let b = self.bytes.lock().unwrap().clone();
-            if self.race.load(Ordering::SeqCst) { self.barrier.wait(); }
+            if self.race.load(Ordering::SeqCst) {
+                self.barrier.wait();
+            }
             Ok(b)
         }
-        fn commit(&self, expected: [u8;32], b: &[u8]) -> Result<()> {
+        fn commit(&self, expected: [u8; 32], b: &[u8]) -> Result<()> {
             let mut current = self.bytes.lock().unwrap();
-            if hash(&current) != expected { return Err(Error::Storage); }
-            *current = b.to_vec(); Ok(())
+            if hash(&current) != expected {
+                return Err(Error::Storage);
+            }
+            *current = b.to_vec();
+            Ok(())
         }
     }
     fn frames(target: &mut MobileConversation, input: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
         let mut output = vec![];
-        for f in input { let p = target.scan(&f).unwrap(); if !p.frames.is_empty() { output = p.frames; } }
+        for f in input {
+            let p = target.scan(&f).unwrap();
+            if !p.frames.is_empty() {
+                output = p.frames;
+            }
+        }
         output
     }
     #[test]
     fn truly_concurrent_handles_cannot_release_the_same_slot() {
-        let make = || Arc::new(Store { bytes: Mutex::new(vec![]), race: AtomicBool::new(false), barrier: Barrier::new(2) });
-        let sa = make(); let sb = make();
+        let make = || {
+            Arc::new(Store {
+                bytes: Mutex::new(vec![]),
+                race: AtomicBool::new(false),
+                barrier: Barrier::new(2),
+            })
+        };
+        let sa = make();
+        let sb = make();
         let mut a = MobileConversation::create(sa.clone()).unwrap();
         let mut b = MobileConversation::create(sb).unwrap();
-        let reply = frames(&mut b, a.begin_pairing(2,1).unwrap());
-        let final_proof = frames(&mut a, reply); frames(&mut b, final_proof);
-        let mut second = MobileConversation::resume(sa.clone()).unwrap();
+        let reply = frames(&mut b, a.begin_pairing(2, 1).unwrap());
+        let final_proof = frames(&mut a, reply);
+        frames(&mut b, final_proof);
+        // Bypass the production single-authority constructor solely to exercise
+        // the backend CAS as a second independent line of defense.
+        a.mark_peer_confirmed().unwrap();
+        b.mark_peer_confirmed().unwrap();
+        let mut second = MobileConversation {
+            _authority: a._authority.clone(),
+            store: sa.clone(),
+            state: a.state.clone(),
+            fingerprint: a.fingerprint,
+            poisoned: false,
+            scanner: Default::default(),
+        };
         sa.race.store(true, Ordering::SeqCst);
         let first = std::thread::spawn(move || a.prepare("synthetic race one"));
         let second = std::thread::spawn(move || second.prepare("synthetic race two"));
         let results = [first.join().unwrap(), second.join().unwrap()];
         assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
-        assert_eq!(results.iter().filter(|r| **r == Err(Error::Storage)).count(), 1);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| **r == Err(Error::Storage))
+                .count(),
+            1
+        );
         sa.race.store(false, Ordering::SeqCst);
-        assert_eq!(MobileConversation::resume(sa).unwrap().status().unwrap().remaining, 1);
+        assert_eq!(
+            MobileConversation::resume(sa)
+                .unwrap()
+                .status()
+                .unwrap()
+                .remaining,
+            1
+        );
+    }
+}
+
+#[cfg(test)]
+mod review_regressions {
+    use super::*;
+    #[derive(Default)]
+    struct Memory(Mutex<Vec<u8>>);
+    impl SecureStorage for Memory {
+        fn identity(&self) -> Result<Vec<u8>> {
+            Ok(format!("review-fixture:{:p}", self).into_bytes())
+        }
+        fn load(&self) -> Result<Vec<u8>> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        fn commit(&self, expected: [u8; 32], bytes: &[u8]) -> Result<()> {
+            let mut current = self.0.lock().unwrap();
+            if hash(&current) != expected {
+                return Err(Error::Storage);
+            }
+            *current = bytes.to_vec();
+            Ok(())
+        }
+    }
+    fn scan(c: &mut MobileConversation, frames: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>> {
+        let mut result = vec![];
+        for f in frames {
+            let p = c.scan(&f)?;
+            if !p.frames.is_empty() {
+                result = p.frames
+            }
+        }
+        Ok(result)
+    }
+    #[test]
+    fn previous_bob_continuity_unfinished_final_and_secret_pruning() {
+        let sa = Arc::new(Memory::default());
+        let sb = Arc::new(Memory::default());
+        let mut a = MobileConversation::create(sa.clone()).unwrap();
+        let mut b = MobileConversation::create(sb).unwrap();
+        let reply = scan(&mut b, a.begin_pairing(2, 1).unwrap()).unwrap();
+        let final_proof = scan(&mut a, reply).unwrap();
+        assert_eq!(a.begin_pairing(1, 1).err(), Some(Error::Pending));
+        scan(&mut b, final_proof).unwrap();
+        a.mark_peer_confirmed().unwrap();
+        b.mark_peer_confirmed().unwrap();
+        let data = a.prepare("synthetic erase fixture").unwrap();
+        b.open(&data).unwrap();
+        assert!(a.state.epochs[0].erased(false, 0));
+        assert!(b.state.epochs[0].erased(false, 0));
+        let unspent = a.state.epochs[0].slot(false, 1).unwrap().to_vec();
+        let offer_frames = a.begin_pairing(1, 1).unwrap();
+        let offer = a.state.pending.as_ref().unwrap().offer.clone();
+        let attacker = LocalKeys::generate().unwrap();
+        let mut fake = Reply {
+            offer_hash: hash(&offer.encode()),
+            challenge: rnd().unwrap(),
+            bob_relay: attacker.relay_public(),
+            bob_peer: attacker.peer_public(),
+            continuity: [0; 32],
+            auth: [0; 32],
+        };
+        fake.auth = crypto::tag(&offer.control, &fake.transcript(&offer));
+        assert!(scan(&mut a, optical::split(&fake.encode()).unwrap()).is_err());
+        let reply = scan(&mut b, offer_frames).unwrap();
+        let final_proof = scan(&mut a, reply).unwrap();
+        assert!(a.status().unwrap().needs_peer_confirmation);
+        assert!(a.begin_pairing(1, 1).is_err());
+        drop(a);
+        let mut a = MobileConversation::resume(sa.clone()).unwrap();
+        assert!(a.begin_pairing(1, 1).is_err());
+        assert!(a.pairing_frames().unwrap() == final_proof);
+        scan(&mut b, final_proof).unwrap();
+        assert!(a.state.epochs[0].offer.control == [0; 32]);
+        assert!(b.state.epochs[0].offer.control == [0; 32]);
+        assert!(a.state.epochs[0].slot(false, 1).unwrap().as_slice() == unspent);
+        a.mark_peer_confirmed().unwrap();
+        b.mark_peer_confirmed().unwrap();
+        assert_eq!(
+            b.open(&a.prepare("retained unspent").unwrap()).unwrap(),
+            "retained unspent"
+        );
+        assert!(MobileConversation::resume(sa.clone()).is_err());
+        *sa.0.lock().unwrap() = vec![];
+        assert!(a.session_material().is_err());
+        assert!(a.pairing_frames().is_err());
     }
 }

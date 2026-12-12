@@ -1,4 +1,8 @@
-# Relay v0 — synthetic transport contract
+# Relay v0 — historical synthetic transport contract
+
+> Historical foundation only. The current candidate rejects this PHR0 registration.
+> See [production-protocol.md](production-protocol.md) and [relay-image.md](relay-image.md)
+> for the authenticated PHR1 candidate and current operational bounds.
 
 Status: experimental, synthetic data only. This is not a production security claim. The relay implements this framing without changing core/pairing/FFI APIs. Parent/Android agreement and a separate credential provisioning design are required before integrating real clients. The existing core `can_send` indicates capacity, not presence.
 

@@ -153,6 +153,9 @@ fn write_empty(h: &mut HandshakeState) -> Result<Vec<u8>> {
 /// All errors consume the active cipher state; never retry failed Noise operations.
 pub struct Channel(Option<TransportState>);
 impl Channel {
+    fn alive(&self) -> bool {
+        self.0.is_some()
+    }
     fn from_handshake(h: HandshakeState) -> Result<Self> {
         Ok(Self(Some(h.into_transport_mode().map_err(|_| Invalid)?)))
     }
@@ -180,6 +183,7 @@ impl Channel {
 pub struct AuthClient {
     handshake: Option<HandshakeState>,
     channel: Option<Channel>,
+    started: Instant,
 }
 impl AuthClient {
     pub fn start(
@@ -206,12 +210,16 @@ impl AuthClient {
             Self {
                 handshake: Some(h),
                 channel: None,
+                started: Instant::now(),
             },
             hello,
         ))
     }
     pub fn respond(&mut self, response: &[u8]) -> Result<Vec<u8>> {
         let mut h = self.handshake.take().ok_or(Invalid)?;
+        if self.started.elapsed() > Duration::from_secs(5) {
+            return Err(Invalid);
+        }
         read_empty(&mut h, response)?;
         let final_proof = write_empty(&mut h)?;
         self.channel = Some(Channel::from_handshake(h)?);
@@ -224,13 +232,14 @@ impl AuthClient {
         self.channel.as_mut().ok_or(Invalid)?.open(b)
     }
     pub fn authenticated(&self) -> bool {
-        self.channel.is_some()
+        self.channel.as_ref().is_some_and(Channel::alive)
     }
 }
 pub struct AuthServer {
     handshake: HandshakeState,
     descriptor: Descriptor,
     role: u8,
+    started: Instant,
 }
 impl AuthServer {
     pub fn begin(hello: &[u8], origin: &str) -> Result<(Self, Vec<u8>)> {
@@ -252,11 +261,15 @@ impl AuthServer {
                 handshake: h,
                 descriptor: d,
                 role,
+                started: Instant::now(),
             },
             response,
         ))
     }
     pub fn finish(mut self, proof: &[u8]) -> Result<(Descriptor, u8, Channel)> {
+        if self.started.elapsed() > Duration::from_secs(5) {
+            return Err(Invalid);
+        }
         read_empty(&mut self.handshake, proof)?;
         if self.handshake.get_remote_static()
             != Some(self.descriptor.keys[self.role as usize].as_slice())
@@ -281,6 +294,7 @@ pub struct PeerSession {
     handshake: Option<HandshakeState>,
     channel: Option<Channel>,
     stage: u8,
+    started: Instant,
     last_confirmed: Instant,
     last_ping: Instant,
     challenge: Option<[u8; 16]>,
@@ -334,12 +348,14 @@ impl PeerSession {
             handshake: Some(h),
             channel: None,
             stage: 0,
+            started: Instant::now(),
             last_confirmed: Instant::now(),
             last_ping: Instant::now(),
             challenge: None,
         })
     }
     pub fn start(&mut self) -> Result<Vec<u8>> {
+        self.check_deadline()?;
         if self.role != 0 || self.stage != 0 {
             return Err(Invalid);
         }
@@ -349,7 +365,9 @@ impl PeerSession {
         Ok(b)
     }
     pub fn ready(&self) -> bool {
-        self.stage == 4 && self.last_confirmed.elapsed() < Duration::from_secs(35)
+        self.stage == 4
+            && self.channel.as_ref().is_some_and(Channel::alive)
+            && self.last_confirmed.elapsed() < Duration::from_secs(35)
     }
     fn transport(&mut self, plain: &[u8]) -> Result<Vec<u8>> {
         let mut b = vec![3];
@@ -366,6 +384,7 @@ impl PeerSession {
         result
     }
     fn receive_inner(&mut self, packet: &[u8]) -> Result<PeerUpdate> {
+        self.check_deadline()?;
         if packet.is_empty() || packet.len() > 512 {
             return Err(Invalid);
         }
@@ -430,6 +449,7 @@ impl PeerSession {
         })
     }
     pub fn send(&mut self, envelope: &[u8]) -> Result<Vec<u8>> {
+        self.check_deadline()?;
         if !self.ready()
             || envelope.len() != phemeral_protocol::WIRE
             || phemeral_protocol::Header::parse(envelope).is_none()
@@ -440,8 +460,24 @@ impl PeerSession {
         p.extend(envelope);
         self.transport(&p)
     }
+    fn check_deadline(&mut self) -> Result<()> {
+        let expired = if self.stage == 4 {
+            self.last_confirmed.elapsed() >= Duration::from_secs(35)
+        } else {
+            self.started.elapsed() > Duration::from_secs(20)
+        };
+        if self.stage == 255 || expired {
+            self.stage = 255;
+            self.handshake = None;
+            self.channel = None;
+            self.challenge = None;
+            return Err(Invalid);
+        }
+        Ok(())
+    }
     /// Invoke every few seconds. Expiry destroys readiness; never restores old sessions.
     pub fn tick(&mut self) -> Result<Option<Vec<u8>>> {
+        self.check_deadline()?;
         if self.stage != 4 {
             return Ok(None);
         }
@@ -490,10 +526,13 @@ mod tests {
         assert!(server.open(&client.seal(b"next").unwrap()).is_err());
         let (server2, _) = AuthServer::begin(&hello, origin).unwrap();
         assert!(server2.finish(&proof).is_err());
-        let (server3, response3) = AuthServer::begin(&hello, "wss://other.invalid").unwrap();
-        let (mut other, _) = AuthClient::start(&a, &d, 0, origin).unwrap();
+        let (mut other, other_hello) = AuthClient::start(&a, &d, 0, origin).unwrap();
+        let (server3, response3) = AuthServer::begin(&other_hello, "wss://other.invalid").unwrap();
         assert!(other.respond(&response3).is_err());
         drop(server3);
+        assert!(client.authenticated());
+        assert!(client.seal(&[0; MAX_PACKET]).is_err());
+        assert!(!client.authenticated());
         assert!(AuthClient::start(&a, &d, 1, origin).is_err());
         assert!(AuthServer::begin(&[0; 85], origin).is_err());
     }
@@ -545,5 +584,121 @@ mod tests {
             "wss://test.invalid"
         );
         assert!(canonical_origin("ws://127.0.0.1:9000").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod additional_tests {
+    use super::*;
+    fn ready_pair() -> (PeerSession, PeerSession) {
+        let a = LocalKeys::generate().unwrap();
+        let b = LocalKeys::generate().unwrap();
+        let d = Descriptor {
+            nonce: random().unwrap(),
+            epoch: 1,
+            keys: [a.relay_public(), b.relay_public()],
+        };
+        let commitment = random().unwrap();
+        let mut a_peer = PeerSession::new(&a, &d, 0, b.peer_public(), commitment).unwrap();
+        let mut b_peer = PeerSession::new(&b, &d, 1, a.peer_public(), commitment).unwrap();
+        let response = b_peer
+            .receive(&a_peer.start().unwrap())
+            .unwrap()
+            .outbound
+            .remove(0);
+        let ready = a_peer.receive(&response).unwrap().outbound.remove(0);
+        let ack = b_peer.receive(&ready).unwrap().outbound.remove(0);
+        a_peer.receive(&ack).unwrap();
+        (a_peer, b_peer)
+    }
+    #[test]
+    fn buffered_data_does_not_extend_challenge_confirmed_liveness() {
+        let (mut a, mut b) = ready_pair();
+        let previous = b.last_confirmed;
+        let mut data = phemeral_protocol::Header {
+            id: [7; 16],
+            generation: 1,
+            to_alice: false,
+            index: 0,
+        }
+        .encode();
+        data.resize(phemeral_protocol::WIRE, 0);
+        let packet = a.send(&data).unwrap();
+        b.receive(&packet).unwrap();
+        assert_eq!(b.last_confirmed, previous);
+        b.last_ping = Instant::now() - Duration::from_secs(11);
+        let ping = b.tick().unwrap().unwrap();
+        let pong = a.receive(&ping).unwrap().outbound.remove(0);
+        b.receive(&pong).unwrap();
+        assert!(b.last_confirmed > previous);
+        b.last_confirmed = Instant::now() - Duration::from_secs(36);
+        assert!(!b.ready());
+        assert!(b.tick().is_err());
+    }
+    #[test]
+    fn inner_auth_and_peer_deadlines_are_enforced_without_tick() {
+        let a = LocalKeys::generate().unwrap();
+        let b = LocalKeys::generate().unwrap();
+        let d = Descriptor {
+            nonce: random().unwrap(),
+            epoch: 1,
+            keys: [a.relay_public(), b.relay_public()],
+        };
+        let origin = "wss://test.invalid";
+        let (mut c, hello) = AuthClient::start(&a, &d, 0, origin).unwrap();
+        let (_, response) = AuthServer::begin(&hello, origin).unwrap();
+        c.started = Instant::now() - Duration::from_secs(6);
+        assert!(c.respond(&response).is_err());
+        assert!(!c.authenticated());
+        let (mut c, hello) = AuthClient::start(&a, &d, 0, origin).unwrap();
+        let (mut s, response) = AuthServer::begin(&hello, origin).unwrap();
+        let proof = c.respond(&response).unwrap();
+        s.started = Instant::now() - Duration::from_secs(6);
+        assert!(s.finish(&proof).is_err());
+        let commitment = random().unwrap();
+        let mut ap = PeerSession::new(&a, &d, 0, b.peer_public(), commitment).unwrap();
+        let mut bp = PeerSession::new(&b, &d, 1, a.peer_public(), commitment).unwrap();
+        let first = ap.start().unwrap();
+        bp.started = Instant::now() - Duration::from_secs(21);
+        assert!(bp.receive(&first).is_err());
+        assert!(bp.channel.is_none());
+        let (mut ap, mut bp) = ready_pair();
+        let mut data = phemeral_protocol::Header {
+            id: [7; 16],
+            generation: 1,
+            to_alice: false,
+            index: 0,
+        }
+        .encode();
+        data.resize(phemeral_protocol::WIRE, 0);
+        let packet = ap.send(&data).unwrap();
+        bp.last_confirmed = Instant::now() - Duration::from_secs(36);
+        assert!(bp.receive(&packet).is_err());
+        assert!(bp.channel.is_none());
+    }
+    #[test]
+    fn malformed_public_aliases_are_rejected_before_identity_hashing() {
+        let mut p = [0xff; 32];
+        p[0] = 0xec;
+        p[31] = 0x7f;
+        assert!(!valid_public(&p));
+        p[0] = 0xed;
+        assert!(!valid_public(&p));
+        p[0] = 0xee;
+        assert!(!valid_public(&p));
+        let keys = LocalKeys::generate().unwrap();
+        let mut high = keys.relay_public();
+        high[31] |= 0x80;
+        assert!(!valid_public(&high));
+        let mut d = Descriptor {
+            nonce: random().unwrap(),
+            epoch: 1,
+            keys: [keys.relay_public(), keys.relay_public()],
+        };
+        assert!(!d.valid());
+        d.keys[1] = LocalKeys::generate().unwrap().relay_public();
+        let mut bytes = d.encode();
+        bytes.push(0);
+        assert!(Descriptor::parse(&bytes).is_err());
     }
 }
