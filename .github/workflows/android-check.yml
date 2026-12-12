@@ -31,7 +31,16 @@ jobs:
       - run: scripts/android/build-native.sh
       - name: Android checks (no signing credentials)
         working-directory: clients/android
-        run: ./gradlew --no-daemon --max-workers=2 lintRelease testReleaseUnitTest assembleRelease
+        run: ./gradlew --no-daemon --max-workers=2 --write-verification-metadata sha256 --write-locks lintRelease testReleaseUnitTest assembleRelease
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: android-dependency-locks
+          path: |
+            clients/android/gradle/verification-metadata.xml
+            clients/android/gradle.lockfile
+            clients/android/app/gradle.lockfile
+          retention-days: 3
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

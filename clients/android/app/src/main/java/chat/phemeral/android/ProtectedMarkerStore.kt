@@ -76,7 +76,7 @@ internal class ProtectedMarkerStore(context: Context) {
     }
 
     private fun syncDirectory(file: File) {
-        val fd = Os.open(file.path, OsConstants.O_RDONLY or OsConstants.O_DIRECTORY, 0)
+        val fd = Os.open(file.path, OsConstants.O_RDONLY, 0)
         try { Os.fsync(fd) } finally { Os.close(fd) }
     }
 }
