@@ -16,17 +16,22 @@ assert(manifest.schema === 1 && manifest.sourceSha === run.head_sha && manifest.
 assert(/^\d+\.\d+\.\d+$/.test(manifest.versionName) && manifest.versionCode === run.run_number,
     'Version/provenance mismatch');
 execFileSync('git', ['merge-base', '--is-ancestor', manifest.sourceSha, 'HEAD']);
+const endpoint = 'wss://relay.phemeralchat.com/v0/ws';
 const name = `phemeral-android-${manifest.versionName}.apk`;
 assert(manifest.file === name && manifest.applicationId === 'chat.phemeral.android' &&
-    manifest.environment === 'offline-synthetic-shell', 'Unexpected candidate identity/environment');
+    manifest.environment === 'real-client-unqualified' && manifest.relay?.mode === 'production' &&
+    manifest.relay.endpoint === endpoint && manifest.independentSecurityReview === false &&
+    manifest.physicalDeviceAcceptance === false, 'Unexpected candidate identity/environment');
 assert(readdirSync('candidate').sort().join(',') === ['candidate-evidence.json', name, name + '.sha256'].sort().join(','), 'Unexpected candidate files');
 assert(createHash('sha256').update(readFileSync(`candidate/${name}`)).digest('hex') === manifest.sha256, 'Candidate hash mismatch');
 assert(readFileSync(`candidate/${name}.sha256`, 'utf8') === `${manifest.sha256}  ${name}\n`, 'Checksum file mismatch');
 const verified = JSON.parse(execFileSync('node', ['scripts/android/verify-apk.mjs', `candidate/${name}`,
     manifest.versionName, String(manifest.versionCode)], { encoding: 'utf8', env: {
-        ...process.env, EXPECTED_SOURCE_SHA: manifest.sourceSha, CANDIDATE_RUN_ID: runId,
+        ...process.env, EXPECTED_RELAY_ENDPOINT: endpoint, EXPECTED_RELAY_MODE: 'production',
+        EXPECTED_SOURCE_SHA: manifest.sourceSha, CANDIDATE_RUN_ID: runId,
     } }));
-for (const field of ['sha256', 'certificateSha256', 'applicationId', 'versionName', 'versionCode', 'sourceSha', 'buildRunId']) {
+for (const field of ['sha256', 'certificateSha256', 'applicationId', 'versionName', 'versionCode', 'sourceSha', 'buildRunId', 'environment',
+    'independentSecurityReview', 'physicalDeviceAcceptance']) {
     assert(verified[field] === manifest[field], `Verification mismatch: ${field}`);
 }
 // Refuse duplicate versions or a versionCode older than any published Android APK.
@@ -40,7 +45,16 @@ for (const release of releases.filter(r => r.tag_name.startsWith('android-v'))) 
     assert(Number.isSafeInteger(previous.versionCode) && previous.versionCode < manifest.versionCode,
         'Version code must exceed every published Android release');
 }
-const notes = `# Phemeral ${manifest.versionName}\n\nExperimental first Android foundation build, not yet a messenger.\n\n- One Phemeral app; persistent release certificate.\n- Shared Rust capacity fixture through UniFFI: Alice 2, Bob 1.\n- Android Keystore protected synthetic storage check; backups excluded.\n- No network/camera access, pairing, chat, or real pad material.\n- arm64 Android 9+ required. No Play Store needed.\n\n## Install\nSign into GitHub with repository access, download **${name}**, allow installation from that source, and install. Do not uninstall an existing Phemeral to update it.\n\nLaunch and check that Rust/storage report OK. Tap **Check persistent storage**, close/reopen, and confirm the count remains. Please report your phone model and Android version.\n\nNot independently security reviewed; use harmless test data only. Real pad persistence, QR pairing, relay integration, two-phone physical acceptance and update testing remain future gates.\n\nSource: ${manifest.sourceSha}\nBuild: https://github.com/${repo}/actions/runs/${runId}\nVersion code: ${manifest.versionCode}\nAPK SHA-256: ${manifest.sha256}\nCertificate SHA-256: ${manifest.certificateSha256}\n`;
+const notes = `# Phemeral ${manifest.versionName}\n\nPrivate two-phone acceptance build. Production-signed, **not independently security reviewed or physically qualified**. Use harmless test data only.
+
+- Camera pairing, protected local state and online-only messaging.
+- Relay: ${endpoint}. Messaging requires the relay to be deployed and both phones to be online. This release does not deploy it.
+- arm64 Android 9+ required. No Play Store needed.
+
+## Install
+Sign into GitHub with repository access on each phone and download **${name}**. Allow installation from that source if prompted. Update the signed 0.0.1 app in place; do not uninstall or clear an existing relationship. Pair privately: do not record or share the QR codes.
+
+Source: ${manifest.sourceSha}\nBuild: https://github.com/${repo}/actions/runs/${runId}\nVersion code: ${manifest.versionCode}\nAPK SHA-256: ${manifest.sha256}\nCertificate SHA-256: ${manifest.certificateSha256}\n`;
 writeFileSync('candidate-notes.md', notes);
 // A draft prevents users seeing a partially uploaded release; one manual publish operation finalizes it.
 gh(['release', 'create', tag, '--repo', repo, '--target', manifest.sourceSha, '--draft',
