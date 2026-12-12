@@ -292,6 +292,7 @@ impl Phone {
         self.socket.send(Message::Binary(p.into())).await.unwrap();
     }
 }
+async fn drive(a:&mut Phone,b:&mut Phone,message:Option<&str>){for _ in 0..100{a.step().await;b.step().await;if let Some(text)=message{if a.received.iter().chain(&b.received).any(|s|s==text){return}}else if a.client.status().unwrap().peer_ready && b.client.status().unwrap().peer_ready{return}}panic!("native client convergence deadline")}
 #[tokio::test]
 async fn actual_uniffi_state_machine_pairs_authenticates_messages_and_reconnects() {
     let s = Server::start(Config::default()).await;
@@ -370,6 +371,24 @@ async fn client_contract(url: &str) {
             .prepare_message(a.generation, "no fallback".into())
             .is_err()
     );
+    let reply=scan(&b.client,a.client.begin_pairing(1,1).unwrap());
+    let final_proof=scan(&a.client,reply);
+    assert!(a.client.status().unwrap().needs_peer_confirmation);
+    assert!(a.client.begin_pairing(1,1).is_err());
+    scan(&b.client,final_proof);
+    a.socket.close(None).await.unwrap(); b.socket.close(None).await.unwrap();
+    let old_a_generation=a.generation;let old_b_generation=b.generation;
+    let mut a=Phone::connect(a.client,url).await;
+    let mut b=Phone::connect(b.client,url).await;
+    drive(&mut a,&mut b,None).await;
+    assert!(!a.client.status().unwrap().needs_peer_confirmation);
+    assert!(!b.client.status().unwrap().needs_peer_confirmation);
+    a.client.network_closed(old_a_generation).unwrap();b.client.network_closed(old_b_generation).unwrap();
+    assert!(a.client.status().unwrap().peer_ready);assert!(b.client.status().unwrap().peer_ready);
+    a.send("synthetic new epoch").await;drive(&mut a,&mut b,Some("synthetic new epoch")).await;
+    b.send("synthetic preserved old allocation").await;drive(&mut a,&mut b,Some("synthetic preserved old allocation")).await;
+    b.send("synthetic new Bob allocation").await;drive(&mut a,&mut b,Some("synthetic new Bob allocation")).await;
+    assert_eq!(a.client.status().unwrap().remaining,0);assert_eq!(b.client.status().unwrap().remaining,0);
     drop(a);
     drop(b);
     let resumed = phemeral_ffi::MobileClient::resume(sa).unwrap();
