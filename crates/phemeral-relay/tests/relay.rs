@@ -217,7 +217,10 @@ async fn relay_transport_replay_closes_session() {
 }
 
 #[derive(Default)]
-struct Memory(Mutex<Vec<u8>>);
+struct Memory(
+    Mutex<Vec<u8>>,
+    Mutex<Option<(std::sync::Weak<phemeral_ffi::MobileClient>, u64)>>,
+);
 impl phemeral_ffi::MobileStorage for Memory {
     fn identity(&self) -> Result<Vec<u8>, phemeral_ffi::MobileError> {
         Ok(format!("relay-fixture:{:p}", self).into_bytes())
@@ -231,6 +234,13 @@ impl phemeral_ffi::MobileStorage for Memory {
             return Err(phemeral_ffi::MobileError::Storage);
         }
         *current = b;
+        if let Some((client, generation)) = self.1.lock().unwrap().take() {
+            client
+                .upgrade()
+                .unwrap()
+                .network_closed(generation)
+                .unwrap();
+        }
         Ok(())
     }
 }
@@ -319,7 +329,7 @@ async fn client_contract(url: &str) {
     let sb = Arc::new(Memory::default());
     let a = phemeral_ffi::MobileClient::create(sa.clone()).unwrap();
     let b = phemeral_ffi::MobileClient::create(sb.clone()).unwrap();
-    let reply = scan(&b, a.begin_pairing(2, 2).unwrap());
+    let reply = scan(&b, a.begin_pairing(3, 2).unwrap());
     let final_frames = scan(&a, reply);
     assert!(!b.status().unwrap().peer_ready);
     scan(&b, final_frames);
@@ -345,7 +355,7 @@ async fn client_contract(url: &str) {
     }
     assert_eq!(a.received, ["synthetic reply"]);
     assert_eq!(b.received, ["synthetic hello"]);
-    assert_eq!(a.client.status().unwrap().remaining, 1);
+    assert_eq!(a.client.status().unwrap().remaining, 2);
     let old_generation = a.generation;
     a.client.network_closed(a.generation).unwrap();
     assert!(!a.client.status().unwrap().peer_ready);
@@ -380,6 +390,16 @@ async fn client_contract(url: &str) {
         }
     }
     assert_eq!(b.received, ["last allocation"]);
+    assert_eq!(a.client.status().unwrap().remaining, 1);
+    // Terminal closure fires while the native authority and backend commit
+    // mutexes are held. The slot commits, but no prepared packet may escape.
+    *sa.1.lock().unwrap() = Some((Arc::downgrade(&a.client), a.generation));
+    assert!(
+        a.client
+            .prepare_message(a.generation, "closure during commit".into())
+            .is_err()
+    );
+    assert!(!a.client.status().unwrap().peer_ready);
     assert_eq!(a.client.status().unwrap().remaining, 0);
     assert!(
         a.client
@@ -406,6 +426,12 @@ async fn client_contract(url: &str) {
     assert!(b.client.status().unwrap().peer_ready);
     a.send("synthetic new epoch").await;
     drive(&mut a, &mut b, Some("synthetic new epoch")).await;
+    assert!(
+        a.client
+            .prepare_message(a.generation, "no fallback when connected".into())
+            .is_err()
+    );
+    assert!(a.client.status().unwrap().peer_ready);
     b.send("synthetic preserved old allocation").await;
     drive(&mut a, &mut b, Some("synthetic preserved old allocation")).await;
     b.send("synthetic new Bob allocation").await;

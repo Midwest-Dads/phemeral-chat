@@ -12,9 +12,11 @@ Application repository: `Midwest-Dads/phemeral-chat`. Image: `ghcr.io/midwest-da
 - Runs with read-only root filesystem, dropped capabilities and `no-new-privileges`; CI verifies these restrictions.
 - No permanent staging. All CI endpoints are loopback-published isolated containers using synthetic material.
 - Candidate authorization/transport contract: [production-protocol.md](production-protocol.md). The historical [relay-v0.md](relay-v0.md) registration is rejected, not supported as fallback.
-- Defaults: 256 connections, 32 per direct socket IP, 1,024 IP buckets, 120 upgrades/minute/IP, 16 concurrent unauthenticated handshakes, 32 frames/second/connection, 16 queued frames/peer. Behind a proxy, all clients can share its direct socket-IP budget; forwarded headers are not trusted automatically.
+- Defaults: 256 admitted WebSocket connections, 32 per direct socket IP, 1,024 IP buckets, 120 upgrades/minute/IP, 16 concurrent unauthenticated handshakes, 32 frames/second/connection, 16 queued frames/peer. Behind a proxy, all clients can share its direct socket-IP budget; forwarded headers are not trusted automatically.
 - Overall registration deadline five seconds, unmatched-peer deadline 60 seconds, WebSocket heartbeat 15 seconds/pong deadline 45 seconds, writes two seconds. These socket liveness checks do not replace native end-to-end peer readiness.
 - Outer packet limit 1,024 bytes, read buffer 512 bytes, maximum WebSocket write buffer 2,048 bytes. Unknown, text, malformed or replayed application frames fail closed.
+
+Application admission limits apply after HTTP upgrade parsing, not to all raw TCP or slow HTTP connections. Future ingress must bound those separately, and the runtime needs effective memory/CPU/PID/file-descriptor limits. The smoke harness's limits are test evidence, not a production configuration or denial-of-service guarantee. Public exposure remains an infrastructure acceptance gate.
 
 No application secret provisioning is needed to start the relay. Native clients physically provision independent per-device/per-relationship relay and peer identities. Registration sends a public descriptor and a fresh Noise possession proof, never reusable private credentials, pads or pairing-control material. `PHEMERAL_RELAY_ORIGIN` sets the expected canonical origin (default `wss://relay.phemeralchat.com`); smoke tests override it to a synthetic origin. Log only lifecycle/version, never payloads, IDs, tokens or request URLs. Agent-space ingress/access logs need their own redaction review.
 
