@@ -2,6 +2,7 @@
 # CI-only image verification, not a deployment helper. Never run on Love.
 set -euo pipefail
 image=${1:?usage: relay-smoke.sh image}
+test "$(docker image inspect --format '{{index .Config.Labels "service"}}' "$image")" = phemeral_relay
 name="relay-ci-${GITHUB_RUN_ID:-manual}-${GITHUB_RUN_ATTEMPT:-1}"
 network="$name-net"
 marker="${RUNNER_TEMP:-/tmp}/$name-ready"

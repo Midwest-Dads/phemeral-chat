@@ -7,6 +7,7 @@ RUN cargo build --release --locked -p phemeral-relay
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG SOURCE_REVISION
+LABEL service="phemeral_relay"
 LABEL org.opencontainers.image.source="https://github.com/Midwest-Dads/phemeral-chat" \
       org.opencontainers.image.revision="${SOURCE_REVISION}" \
       org.opencontainers.image.title="Phemeral authenticated relay (qualification candidate)"
