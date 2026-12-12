@@ -1,5 +1,6 @@
-//! Read-only synthetic mobile smoke API. No pad generation, file storage or networking.
-//! Real conversation bindings must wait for the mobile persistence/security contract.
+//! Mobile integration candidate. Qualification gates remain in docs/production-protocol.md.
+mod mobile;
+pub use mobile::*;
 use phemeral_crypto::ledger::{Direction, Ledger};
 uniffi::setup_scaffolding!();
 

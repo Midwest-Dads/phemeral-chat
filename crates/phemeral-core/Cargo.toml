@@ -4,7 +4,12 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+default = ["headless"]
+headless = []
+
 [dependencies]
+phemeral-session = { path = "../phemeral-session" }
 phemeral-optical={path="../phemeral-optical"}
 phemeral-protocol={path="../phemeral-protocol"}
 phemeral-crypto={path="../phemeral-crypto"}
