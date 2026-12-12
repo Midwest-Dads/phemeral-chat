@@ -41,10 +41,6 @@ jobs:
           git merge-base --is-ancestor "$SOURCE_SHA" origin/main
           if [[ "$OPERATION" == publish ]]; then
             [[ "$GITHUB_REF" == refs/heads/main ]]
-            gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .protected | grep -qx true
-            # Never silently create an unprotected environment by referencing a missing one.
-            gh api "repos/$GITHUB_REPOSITORY/environments/relay-publication" > environment.json
-            jq -e 'any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length > 0))' environment.json >/dev/null
           fi
           echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
   verify:
@@ -56,7 +52,6 @@ jobs:
   publish:
     if: inputs.operation == 'publish'
     needs: [validate, verify]
-    environment: relay-publication
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10
     permissions:

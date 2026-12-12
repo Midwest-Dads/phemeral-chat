@@ -1,0 +1,55 @@
+service: phemeral_relay
+
+image: midwest-dads/phemeral-relay
+
+servers:
+  web:
+    hosts:
+      - 127.0.0.1
+    options:
+      memory: 128m
+      memory-swap: 128m
+      pids-limit: 64
+      read-only: true
+      cap-drop: ALL
+      security-opt: no-new-privileges:true
+      stop-timeout: 10
+
+ssh:
+  user: apps
+  port: 22222
+  config: false
+
+proxy:
+  ssl: true
+  hosts:
+    - relay.phemeralchat.com
+  app_port: 8080
+  healthcheck:
+    path: /up
+    interval: 3
+    timeout: 3
+  run:
+    version: v0.9.2
+    bind_ips: ["10.97.0.2"]
+    http_port: 18001
+    https_port: 18501
+
+registry:
+  server: ghcr.io
+  username: adenta
+  password:
+    - KAMAL_REGISTRY_PASSWORD
+
+env:
+  clear:
+    PHEMERAL_RELAY_ORIGIN: wss://relay.phemeralchat.com
+
+builder:
+  arch: amd64
+
+retain_containers: 2
+drain_timeout: 10
+
+aliases:
+  logs: app logs -f
