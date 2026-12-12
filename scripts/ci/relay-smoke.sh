@@ -18,7 +18,7 @@ cleanup() {
   done
   if docker container inspect "$name" >/dev/null 2>&1; then
     docker logs "$name" > relay-container.log 2>&1 || { [[ "$rc" != 0 ]] || rc=1; }
-    if grep -Eq 'PHR0|PHM0|synthetic hello|02020202020202020202020202020202' relay-container.log; then
+    if grep -Eq 'PHR0|PHR1|PHM0|synthetic hello|02020202020202020202020202020202' relay-container.log; then
       echo 'Unexpected fixture data in application logs' >&2
       [[ "$rc" != 0 ]] || rc=1
     fi
@@ -37,6 +37,7 @@ trap cleanup EXIT
 docker run -d --name "$name" --network "$network" --read-only \
   --cap-drop ALL --security-opt no-new-privileges --memory 128m --memory-swap 128m \
   --cpus 1 --pids-limit 64 --ulimit nofile=256:256 \
+  -e PHEMERAL_RELAY_ORIGIN=wss://relay-test.invalid \
   -p 127.0.0.1::8080 "$image" >/dev/null
 port=$(docker port "$name" 8080/tcp | sed -n 's/^127\.0\.0\.1://p')
 [[ "$port" =~ ^[0-9]+$ ]]

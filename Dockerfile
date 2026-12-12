@@ -9,7 +9,7 @@ FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad
 ARG SOURCE_REVISION
 LABEL org.opencontainers.image.source="https://github.com/Midwest-Dads/phemeral-chat" \
       org.opencontainers.image.revision="${SOURCE_REVISION}" \
-      org.opencontainers.image.title="Phemeral relay (synthetic v0)"
+      org.opencontainers.image.title="Phemeral authenticated relay (qualification candidate)"
 COPY --from=build /app/target/release/phemeral-relay /usr/local/bin/phemeral-relay
 USER 65532:65532
 EXPOSE 8080

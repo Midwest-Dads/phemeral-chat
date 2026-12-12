@@ -8,7 +8,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let listener = TcpListener::bind("0.0.0.0:8080").await?;
-    let relay = Relay::new(Config::default());
+    let mut config = Config::default();
+    if let Ok(origin) = std::env::var("PHEMERAL_RELAY_ORIGIN") {
+        config.origin = phemeral_session::canonical_origin(&origin).map_err(|_| "Invalid relay origin configuration")?;
+    }
+    let relay = Relay::new(config);
     let shutdown = relay.clone();
     tokio::spawn(async move {
         #[cfg(unix)]
@@ -36,7 +40,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
-        "relay ready on port 8080; synthetic data only"
+        "relay ready on port 8080; qualification candidate, not independently reviewed"
     );
     serve(listener, relay.clone()).await?;
     tracing::info!(stats = ?relay.stats(), "relay stopped");

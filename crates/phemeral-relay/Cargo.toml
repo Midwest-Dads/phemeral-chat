@@ -9,13 +9,13 @@ publish = false
 axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
 phemeral-protocol = { path = "../phemeral-protocol" }
-sha2 = "0.10"
-subtle = "2"
+phemeral-session = { path = "../phemeral-session" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
 
 [dev-dependencies]
+phemeral-ffi = { path = "../phemeral-ffi" }
 phemeral-core = { path = "../phemeral-core" }
 tempfile = "3"
 tokio-tungstenite = "0.28"
