@@ -7,7 +7,7 @@ Status: experimental, synthetic data only. This is not a production security cla
 - Internal HTTP listener: `0.0.0.0:8080`.
 - `GET /up`: empty 200 while initialized/accepting, 503 during shutdown; not a cryptographic or upstream-ingress check. Other routes: 404.
 - `/v0/ws`: standard WebSocket upgrade; no query tokens, cookies or authentication headers. Use TLS outside isolated tests. Eventual production address is `wss://relay.phemeralchat.com/v0/ws`; development/tests never connect there.
-- First WebSocket application message, within five seconds: **one 85-byte binary registration**:
+- First client WebSocket message, within five seconds: **one 85-byte binary registration**. Send it before any client ping/pong; other pre-registration messages close the connection:
 
 ```
 PHR0 | relationship-id[16] | role:u8 | own-capability[32] | SHA256(peer-capability)[32]

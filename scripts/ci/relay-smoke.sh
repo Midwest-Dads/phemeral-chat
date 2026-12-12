@@ -18,10 +18,14 @@ cleanup() {
   done
   if docker container inspect "$name" >/dev/null 2>&1; then
     docker logs "$name" > relay-container.log 2>&1 || { [[ "$rc" != 0 ]] || rc=1; }
+    if grep -Eq 'PHR0|PHM0|synthetic hello|02020202020202020202020202020202' relay-container.log; then
+      echo 'Unexpected fixture data in application logs' >&2
+      [[ "$rc" != 0 ]] || rc=1
+    fi
     docker rm -f "$name" >/dev/null || { [[ "$rc" != 0 ]] || rc=1; }
   fi
   docker network rm "$network" >/dev/null || { [[ "$rc" != 0 ]] || rc=1; }
-  rm -f "$marker"
+  rm -f "$marker" || { [[ "$rc" != 0 ]] || rc=1; }
   exit "$rc"
 }
 # Dedicated bridge + loopback-only publication. Docker internal networks suppress

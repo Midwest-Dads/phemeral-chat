@@ -134,12 +134,16 @@ async fn offline_crossed_sends_disconnect_reconnect_and_no_takeover() {
     assert_eq!(recv(&mut b).await, wire(route, 0));
     b.close(None).await.unwrap();
     assert_eq!(recv(&mut a).await, [PRESENCE, 0]);
-    let mut attacker = connect_async(&server.ws).await.unwrap().0;
-    attacker
-        .send(Message::Binary(registration(route, 1, 9, 2).into()))
-        .await
-        .unwrap();
-    closed(&mut attacker).await;
+    for (own, expected) in [(9, 2), (3, 9)] {
+        let mut attacker = connect_async(&server.ws).await.unwrap().0;
+        attacker
+            .send(Message::Binary(
+                registration(route, 1, own, expected).into(),
+            ))
+            .await
+            .unwrap();
+        closed(&mut attacker).await;
+    }
     let mut b = connect(&server.ws, route, 1).await;
     assert_eq!(recv(&mut b).await, [REGISTERED, 1]);
     assert_eq!(recv(&mut a).await, [PRESENCE, 1]);
@@ -161,6 +165,11 @@ async fn malformed_wrong_direction_route_and_oversized_input() {
         s.send(Message::Binary(malformed.into())).await.unwrap();
         closed(&mut s).await;
     }
+    let mut text = connect_async(&server.ws).await.unwrap().0;
+    text.send(Message::Text("unsupported".into()))
+        .await
+        .unwrap();
+    closed(&mut text).await;
     for invalid in [
         vec![0; WIRE - 1],
         wire(id(), 0),
