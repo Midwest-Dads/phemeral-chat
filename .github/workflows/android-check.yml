@@ -25,13 +25,6 @@ jobs:
           log-accepted-android-sdk-licenses: false
       - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0' 'ndk;28.2.13676358'
       - run: rustup toolchain install 1.91.1 --profile minimal --component rustfmt,clippy
-      # Bootstrap only; remove generation once the reviewed lockfile is committed.
-      - run: cargo generate-lockfile
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: rust-lockfile
-          path: Cargo.lock
-          retention-days: 3
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --all-features
