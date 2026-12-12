@@ -48,7 +48,7 @@ jobs:
           jq -n --arg sha "$SOURCE_SHA" \
             --arg run "https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --arg id "$(docker image inspect --format '{{.Id}}' "relay-candidate:$SOURCE_SHA")" \
-            '{source_commit:$sha,workflow_run:$run,image_id:$id,platform:"linux/amd64",contract:"relay-v0-synthetic"}' > relay-build.json
+            '{source_commit:$sha,workflow_run:$run,image_id:$id,platform:"linux/amd64",contract:"PHR1-native-client-candidate"}' > relay-build.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: inputs.upload_image
         with:
