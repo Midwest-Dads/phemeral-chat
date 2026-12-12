@@ -429,14 +429,13 @@ impl PeerSession {
                     }
                     [0x21, nonce @ ..]
                         if self.ready()
-                            && self
-                                .challenge
-                                .as_ref()
-                                .is_some_and(|(n,sent)| n.as_slice() == nonce && sent.elapsed()<Duration::from_secs(35)) =>
+                            && self.challenge.as_ref().is_some_and(|(n, sent)| {
+                                n.as_slice() == nonce && sent.elapsed() < Duration::from_secs(35)
+                            }) =>
                     {
                         // Conservatively date the proof to challenge issuance,
                         // not arrival: a buffered PONG cannot buy a new full window.
-                        let (_,sent)=self.challenge.take().ok_or(Invalid)?;
+                        let (_, sent) = self.challenge.take().ok_or(Invalid)?;
                         self.last_confirmed = sent;
                     }
                     _ => return Err(Invalid),
@@ -492,7 +491,7 @@ impl PeerSession {
             return Ok(None);
         }
         let nonce: [u8; 16] = random()?;
-        self.challenge = Some((nonce,Instant::now()));
+        self.challenge = Some((nonce, Instant::now()));
         self.last_ping = Instant::now();
         let mut b = vec![0x20];
         b.extend(nonce);
@@ -639,16 +638,16 @@ mod additional_tests {
     }
     #[test]
     fn delayed_pong_does_not_extend_liveness_from_arrival_time() {
-        let(mut a,mut b)=ready_pair();
-        b.last_confirmed=Instant::now()-Duration::from_secs(30);
-        b.last_ping=Instant::now()-Duration::from_secs(11);
-        let ping=b.tick().unwrap().unwrap();
-        let issued=Instant::now()-Duration::from_secs(25);
-        b.challenge.as_mut().unwrap().1=issued;
-        let pong=a.receive(&ping).unwrap().outbound.remove(0);
+        let (mut a, mut b) = ready_pair();
+        b.last_confirmed = Instant::now() - Duration::from_secs(30);
+        b.last_ping = Instant::now() - Duration::from_secs(11);
+        let ping = b.tick().unwrap().unwrap();
+        let issued = Instant::now() - Duration::from_secs(25);
+        b.challenge.as_mut().unwrap().1 = issued;
+        let pong = a.receive(&ping).unwrap().outbound.remove(0);
         b.receive(&pong).unwrap();
-        assert_eq!(b.last_confirmed,issued);
-        assert!(b.last_confirmed.elapsed()>=Duration::from_secs(25));
+        assert_eq!(b.last_confirmed, issued);
+        assert!(b.last_confirmed.elapsed() >= Duration::from_secs(25));
     }
     #[test]
     fn inner_auth_and_peer_deadlines_are_enforced_without_tick() {

@@ -217,7 +217,10 @@ async fn relay_transport_replay_closes_session() {
 }
 
 #[derive(Default)]
-struct Memory(Mutex<Vec<u8>>,Mutex<Option<(std::sync::Weak<phemeral_ffi::MobileClient>,u64)>>);
+struct Memory(
+    Mutex<Vec<u8>>,
+    Mutex<Option<(std::sync::Weak<phemeral_ffi::MobileClient>, u64)>>,
+);
 impl phemeral_ffi::MobileStorage for Memory {
     fn identity(&self) -> Result<Vec<u8>, phemeral_ffi::MobileError> {
         Ok(format!("relay-fixture:{:p}", self).into_bytes())
@@ -231,7 +234,13 @@ impl phemeral_ffi::MobileStorage for Memory {
             return Err(phemeral_ffi::MobileError::Storage);
         }
         *current = b;
-        if let Some((client,generation))=self.1.lock().unwrap().take(){client.upgrade().unwrap().network_closed(generation).unwrap();}
+        if let Some((client, generation)) = self.1.lock().unwrap().take() {
+            client
+                .upgrade()
+                .unwrap()
+                .network_closed(generation)
+                .unwrap();
+        }
         Ok(())
     }
 }
@@ -384,8 +393,12 @@ async fn client_contract(url: &str) {
     assert_eq!(a.client.status().unwrap().remaining, 1);
     // Terminal closure fires while the native authority and backend commit
     // mutexes are held. The slot commits, but no prepared packet may escape.
-    *sa.1.lock().unwrap()=Some((Arc::downgrade(&a.client),a.generation));
-    assert!(a.client.prepare_message(a.generation,"closure during commit".into()).is_err());
+    *sa.1.lock().unwrap() = Some((Arc::downgrade(&a.client), a.generation));
+    assert!(
+        a.client
+            .prepare_message(a.generation, "closure during commit".into())
+            .is_err()
+    );
     assert!(!a.client.status().unwrap().peer_ready);
     assert_eq!(a.client.status().unwrap().remaining, 0);
     assert!(
@@ -413,7 +426,11 @@ async fn client_contract(url: &str) {
     assert!(b.client.status().unwrap().peer_ready);
     a.send("synthetic new epoch").await;
     drive(&mut a, &mut b, Some("synthetic new epoch")).await;
-    assert!(a.client.prepare_message(a.generation,"no fallback when connected".into()).is_err());
+    assert!(
+        a.client
+            .prepare_message(a.generation, "no fallback when connected".into())
+            .is_err()
+    );
     assert!(a.client.status().unwrap().peer_ready);
     b.send("synthetic preserved old allocation").await;
     drive(&mut a, &mut b, Some("synthetic preserved old allocation")).await;

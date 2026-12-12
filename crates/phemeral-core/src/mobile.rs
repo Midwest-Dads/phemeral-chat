@@ -674,7 +674,9 @@ impl MobileConversation {
                         if s.role == Some(0) || s.epochs.len() >= 32 {
                             return Err(Error::Rejected);
                         }
-                        if s.awaiting_peer {return Err(Error::Pending)}
+                        if s.awaiting_peer {
+                            return Err(Error::Pending);
+                        }
                         let offer = Offer::parse(&bytes)?;
                         if !offer.valid_after(s.epochs.last()) {
                             return Err(Error::Rejected);
