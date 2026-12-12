@@ -1,3 +1,5 @@
+import java.net.URI
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -10,7 +12,7 @@ val relayEndpoint = relayEndpointProperty.orElse("").get()
 val relayMode = relayModeProperty.orElse("test").get()
 check(relayMode in setOf("test", "production")) { "relayMode must be test or production" }
 if (relayEndpoint.isNotEmpty()) {
-    val relayUri = java.net.URI(relayEndpoint)
+    val relayUri = URI(relayEndpoint)
     val relayHost = requireNotNull(relayUri.host) { "Explicit secure relay hostname required" }
     val canonicalOrigin = "wss://$relayHost" + if (relayUri.port == -1 || relayUri.port == 443) "" else ":${relayUri.port}"
     check(relayUri.scheme == "wss" && relayUri.rawUserInfo == null && relayUri.rawQuery == null && relayUri.rawFragment == null &&

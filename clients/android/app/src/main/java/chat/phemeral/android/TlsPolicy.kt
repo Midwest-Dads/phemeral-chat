@@ -68,12 +68,14 @@ internal object TlsPolicy {
             platform.checkServerTrusted(chain, authType, socket)
             val host = (socket as? SSLSocket)?.handshakeSession?.peerHost
                 ?: throw CertificateException("TLS peer context unavailable")
+            rejectBlocked(chain)
             // Inspect the validated/built chain too, including any cached intermediate certificates.
             rejectBlocked(validatedChain(chain, authType, host))
         }
         override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String, engine: SSLEngine) {
             platform.checkServerTrusted(chain, authType, engine)
             val host = engine.peerHost ?: throw CertificateException("TLS peer context unavailable")
+            rejectBlocked(chain)
             rejectBlocked(validatedChain(chain, authType, host))
         }
     }

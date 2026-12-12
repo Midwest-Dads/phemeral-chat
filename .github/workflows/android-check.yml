@@ -37,9 +37,12 @@ jobs:
         working-directory: clients/android
         # TEMPORARY review-branch dependency resolution. Removed once generated locks/hashes are audited.
         run: ./gradlew --no-daemon --max-workers=2 --write-locks --write-verification-metadata sha256 -PrelayEndpoint=wss://relay-test.invalid/v0/ws -PrelayMode=test lintRelease testReleaseUnitTest assembleRelease
-      - name: Inspect unsigned application manifest
-        if: success()
+      - name: Inspect unsigned APK content (not production-signing qualification)
+        env:
+          EXPECTED_RELAY_ENDPOINT: wss://relay-test.invalid/v0/ws
+          EXPECTED_RELAY_MODE: test
         run: |
+          node scripts/android/inspect-unsigned-apk.mjs clients/android/app/build/outputs/apk/release/app-release-unsigned.apk 0.0.1 1 > clients/android/app/build/reports/unsigned-apk-policy.json
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging clients/android/app/build/outputs/apk/release/app-release-unsigned.apk > clients/android/app/build/reports/apk-badging.txt
       - name: Build disposable debug review APK (networking disabled, no production key)
         working-directory: clients/android
