@@ -1,5 +1,4 @@
 import java.net.URI
-import org.gradle.api.artifacts.result.UnresolvedDependencyResult
 
 plugins {
     id("com.android.application")
@@ -120,19 +119,6 @@ dependencies {
 }
 
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
-
-// TEMPORARY review-only resolver. Removed after Blacksmith-generated locks/hashes are audited.
-if (providers.gradleProperty("reviewDependencies").orNull == "true") {
-    tasks.register("resolveReviewDependencies") {
-        doLast {
-            configurations.filter { it.isCanBeResolved }.forEach { configuration ->
-                // Resolve the graph, not ambiguous self-project Android test artifact variants.
-                val failures = configuration.incoming.resolutionResult.allDependencies.filterIsInstance<UnresolvedDependencyResult>()
-                check(failures.isEmpty()) { "Dependency resolution failed for ${configuration.name}" }
-            }
-        }
-    }
-}
 
 dependencyLocking {
     lockAllConfigurations()

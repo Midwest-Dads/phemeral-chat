@@ -21,8 +21,8 @@ import kotlinx.coroutines.launch
 import uniffi.phemeral_ffi.MobileException
 import uniffi.phemeral_ffi.NetworkUpdate
 
-internal class ActionTicket(val epoch: Long, val owner: NativeClientHandle)
-internal class ScanTicket(val epoch: Long, val owner: NativeClientHandle) {
+internal class ActionTicket(epoch: Long, owner: NativeClientHandle) : LifetimeTicket<NativeClientHandle>(epoch, owner)
+internal class ScanTicket(epoch: Long, owner: NativeClientHandle) : LifetimeTicket<NativeClientHandle>(epoch, owner) {
     val started = AtomicBoolean(false)
     val nativeGeneration = AtomicReference<ULong?>(null)
 }
@@ -142,12 +142,12 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
         } else mutableState.update { it.copy(foreground = true) }
         commands.trySend(Command.Wake)
     }
-    private fun valid(ticket: ActionTicket): Boolean = foreground.get() && alive.get() && ticket.epoch == actionEpoch.get() && ticket.owner === handle
+    private fun valid(ticket: ActionTicket): Boolean = alive.get() && ticket.matches(actionEpoch.get(), handle, foreground.get())
     private fun user(ticket: ActionTicket?, command: Command): Boolean = ticket != null && valid(ticket) && submit(Command.User(ticket, command))
     internal fun begin(ticket: ActionTicket?, alice: Int, bob: Int) = user(ticket, Command.Begin(alice, bob))
     internal fun scan(ticket: ScanTicket, bytes: ByteArray) {
         val generation = ticket.nativeGeneration.get()
-        if (generation == null || ticket.epoch != scanEpoch.get() || ticket.owner !== handle || !submit(Command.Scan(ticket, generation, bytes))) bytes.fill(0)
+        if (generation == null || !currentScan(ticket) || !submit(Command.Scan(ticket, generation, bytes))) bytes.fill(0)
     }
     internal fun scanTicket(actions: ActionTicket?): ScanTicket? {
         if (actions == null || !valid(actions) || mutableState.value.fatal) return null
@@ -193,7 +193,7 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
     private fun isCurrent(connection: Connection) = foreground.get() && connection.owner === handle && connection.live.get() && active.get() === connection
     private fun client() = checkNotNull(handle).client
 
-    private fun currentScan(ticket: ScanTicket): Boolean = foreground.get() && alive.get() && ticket.owner === handle && ticket.epoch == scanEpoch.get()
+    private fun currentScan(ticket: ScanTicket): Boolean = alive.get() && ticket.matches(scanEpoch.get(), handle, foreground.get())
     private fun execute(command: Command, actions: ActionTicket? = null) {
         when (command) {
             is Command.User -> { if (valid(command.ticket)) execute(command.operation, command.ticket) }
@@ -248,7 +248,7 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
                 val frames = client().beginPairing(command.alice.toUShort(), command.bob.toUShort())
                 showFrames(frames, "Display this privately to your intended peer, then scan their reply.", actions = actions)
             }
-            is Command.ScanStart -> if (foreground.get() && command.ticket.epoch == scanEpoch.get() && command.ticket.owner === handle) {
+            is Command.ScanStart -> if (currentScan(command.ticket)) {
                 if (!command.ticket.started.compareAndSet(false, true)) return
                 stopForPairing(invalidateScanner = false)
                 command.ticket.nativeGeneration.set(command.ticket.owner.client.resetScanner())
@@ -257,7 +257,7 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 refresh()
             }
-            is Command.Scan -> if (foreground.get() && mutableState.value.scanner && command.ticket.epoch == scanEpoch.get() && command.ticket.owner === handle) {
+            is Command.Scan -> if (mutableState.value.scanner && currentScan(command.ticket)) {
                 val update = command.ticket.owner.client.scan(command.generation, command.bytes)
                 if (!currentScan(command.ticket)) { update.frames.forEach { it.fill(0) }; refresh(); return }
                 synchronized(lifecycleLock) {

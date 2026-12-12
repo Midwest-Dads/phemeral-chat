@@ -3,4 +3,4 @@
 import { inspectApkContent } from './apk-content-policy.mjs';
 const [apk, version, code] = process.argv.slice(2);
 console.log(JSON.stringify({ ...inspectApkContent(apk, version, code),
-    inspectionOnly: true, productionSigningVerified: false, sourceSha: process.env.GITHUB_SHA }, null, 2));
+    inspectionOnly: true, productionSigningVerified: false, sourceSha: process.env.EXPECTED_SOURCE_SHA || process.env.GITHUB_SHA }, null, 2));

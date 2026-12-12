@@ -93,9 +93,15 @@ CA compromise. A narrow custom-trust-manager lint suppression is justified only 
 platform delegation; tests cover rejection, delegation and cached-chain policy. Real Android TLS
 and isolated end-to-end transport still need device qualification.
 
-A 2026-12-12 OSV batch query of 39 newly observed Maven component coordinates returned no matches.
-That is **not** a clean security bill: the known fragmentation advisory above was not matched by
-that package query. Dependencies/checksums remain trust-on-first-resolution, not audited source.
+On 2026-12-12 OSV batch queries of 39 newly observed Maven components and all 114 locked
+release/debug runtime coordinates returned no matches. That is **not** a clean security bill:
+the known fragmentation advisory above was not matched by those package queries. The lockfile
+also freezes dormant AGP/UTP/Kotlin host-tool configurations; it is not an APK-only SBOM or a
+complete host-tool vulnerability assessment. Original actual module versions and all 914 recorded
+artifact checksum sets were retained during final lock review. Only the already-ignored virtual
+`kotlin-stdlib-common:2.2.21` lock coordinate disappeared; actual JVM stdlib remains pinned and
+common metadata remains checksum-verified if resolved. Dependencies/checksums remain
+trust-on-first-resolution, not audited source.
 CameraX's two added arm64 native libraries were checked from the official 1.5.1 AAR for 16KiB
 ELF alignment; actual APK policy separately checks all five allowed native libraries and alignment.
 
