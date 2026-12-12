@@ -39,16 +39,16 @@ type Result<T> = std::result::Result<T, MobileError>;
 #[uniffi::export(with_foreign)]
 pub trait MobileStorage: Send + Sync {
     fn load(&self) -> Result<Vec<u8>>;
-    fn commit(&self, bytes: Vec<u8>) -> Result<()>;
+    fn commit(&self, expected_hash: Vec<u8>, bytes: Vec<u8>) -> Result<()>;
 }
 struct Storage(Arc<dyn MobileStorage>);
 impl SecureStorage for Storage {
     fn load(&self) -> phemeral_core::Result<Vec<u8>> {
         self.0.load().map_err(|_| phemeral_core::Error::Storage)
     }
-    fn commit(&self, b: &[u8]) -> phemeral_core::Result<()> {
+    fn commit(&self, expected_hash: [u8;32], b: &[u8]) -> phemeral_core::Result<()> {
         self.0
-            .commit(b.to_vec())
+            .commit(expected_hash.to_vec(), b.to_vec())
             .map_err(|_| phemeral_core::Error::Storage)
     }
 }
@@ -202,10 +202,7 @@ impl MobileClient {
     }
     pub fn relay_message(&self, generation: u64, packet: Vec<u8>) -> Result<NetworkUpdate> {
         let mut i = self.lock()?;
-        if !i
-            .network
-            .as_ref()
-            .is_some_and(|n| n.generation == generation)
+        if i.network.as_ref().is_none_or(|n| n.generation != generation)
         {
             return Err(MobileError::Unavailable);
         }
@@ -225,7 +222,13 @@ impl MobileClient {
         }
         let mut n = i.network.take().ok_or(MobileError::Unavailable)?;
         // A failed encryption/network step after this commit burns the slot, never refunds it.
-        let envelope = i.conversation.prepare(&text)?;
+        let envelope = match i.conversation.prepare(&text) {
+            Ok(envelope) => envelope,
+            Err(e) => {
+                if e != phemeral_core::Error::Storage { i.network = Some(n); }
+                return Err(e.into());
+            }
+        };
         let p = n
             .peer
             .as_mut()
@@ -237,10 +240,7 @@ impl MobileClient {
     }
     pub fn tick(&self, generation: u64) -> Result<NetworkUpdate> {
         let mut i = self.lock()?;
-        if !i
-            .network
-            .as_ref()
-            .is_some_and(|n| n.generation == generation)
+        if i.network.as_ref().is_none_or(|n| n.generation != generation)
         {
             return Err(MobileError::Unavailable);
         }

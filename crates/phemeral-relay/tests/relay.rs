@@ -60,7 +60,7 @@ async fn relay_transport_replay_closes_session(){let s=Server::start(Config::def
 #[derive(Default)]struct Memory(Mutex<Vec<u8>>);
 impl phemeral_ffi::MobileStorage for Memory {
  fn load(&self)->Result<Vec<u8>,phemeral_ffi::MobileError>{Ok(self.0.lock().unwrap().clone())}
- fn commit(&self,b:Vec<u8>)->Result<(),phemeral_ffi::MobileError>{*self.0.lock().unwrap()=b;Ok(())}
+ fn commit(&self,expected_hash:Vec<u8>,b:Vec<u8>)->Result<(),phemeral_ffi::MobileError>{let mut current=self.0.lock().unwrap();if phemeral_session::hash(&current).as_slice()!=expected_hash{return Err(phemeral_ffi::MobileError::Storage)}*current=b;Ok(())}
 }
 fn scan(client:&phemeral_ffi::MobileClient,frames:Vec<Vec<u8>>)->Vec<Vec<u8>>{let mut result=vec![];for f in frames{let p=client.scan(f).unwrap();if !p.frames.is_empty(){result=p.frames}}result}
 struct Phone {client:Arc<phemeral_ffi::MobileClient>,socket:Socket,generation:u64,received:Vec<String>}

@@ -13,7 +13,8 @@ const MAX_STATE: usize = 12_000_000;
 /// Must not reenter the owning client or return before encrypted durable commit.
 pub trait SecureStorage: Send + Sync {
     fn load(&self) -> Result<Vec<u8>>;
-    fn commit(&self, plaintext: &[u8]) -> Result<()>;
+    /// Atomically compare SHA256(current plaintext) and commit under the same exclusive lock.
+    fn commit(&self, expected_hash: [u8;32], plaintext: &[u8]) -> Result<()>;
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -166,6 +167,12 @@ impl Reply {
             && keys.iter().all(valid_public)
             && (0..4).all(|i| (0..i).all(|j| keys[i] != keys[j]))
             && crypto::verified(&o.control, &self.transcript(o), &self.auth)
+    }
+    fn verify_final(&self, o: &Offer, packet: &[u8]) -> bool {
+        if packet.len() != 101 || &packet[..5] != b"PHO1\x02" || packet[5..37] != hash(&o.encode()) || packet[37..69] != hash(&self.encode()) { return false; }
+        let mut transcript = domain(b"Phemeral/optical-final/v1\0", &o.encode());
+        transcript.extend(self.encode()); transcript.extend(&packet[..69]);
+        crypto::verified(&o.control, &transcript, &packet[69..])
     }
     fn final_packet(&self, o: &Offer) -> Vec<u8> {
         let mut b = b"PHO1\x02".to_vec();
@@ -353,7 +360,7 @@ impl MobileConversation {
         }
         let state = State::default();
         let bytes = serde_json::to_vec(&state).map_err(|_| Error::Storage)?;
-        store.commit(&bytes)?;
+        store.commit(hash(&[]), &bytes)?;
         Ok(Self {
             store,
             state,
@@ -405,7 +412,7 @@ impl MobileConversation {
         if bytes.len() > MAX_STATE {
             return Err(Error::Limit);
         }
-        if let Err(e) = self.store.commit(&bytes) {
+        if let Err(e) = self.store.commit(self.fingerprint, &bytes) {
             self.poisoned = true;
             return Err(e);
         }
@@ -581,7 +588,7 @@ impl MobileConversation {
                             return if s
                                 .epochs
                                 .last()
-                                .is_some_and(|e| e.reply.final_packet(&e.offer) == bytes)
+                                .is_some_and(|e| e.reply.verify_final(&e.offer, &bytes))
                             {
                                 Ok(true)
                             } else {
@@ -590,7 +597,7 @@ impl MobileConversation {
                         }
                         let p = s.pending.take().ok_or(Error::Rejected)?;
                         let reply = p.reply.clone().ok_or(Error::Rejected)?;
-                        if reply.final_packet(&p.offer) != bytes {
+                        if !reply.verify_final(&p.offer, &bytes) {
                             return Err(Error::Rejected);
                         }
                         s.append(p, reply);
@@ -708,12 +715,14 @@ mod tests {
         fn load(&self) -> Result<Vec<u8>> {
             Ok(self.bytes.lock().unwrap().clone())
         }
-        fn commit(&self, b: &[u8]) -> Result<()> {
+        fn commit(&self, expected_hash: [u8;32], b: &[u8]) -> Result<()> {
+            let mut current = self.bytes.lock().unwrap();
+            if hash(&current) != expected_hash { return Err(Error::Storage); }
             let fault = *self.fault.lock().unwrap();
             if fault == 1 {
                 return Err(Error::Storage);
             }
-            *self.bytes.lock().unwrap() = b.to_vec();
+            *current = b.to_vec();
             if fault == 2 {
                 return Err(Error::Storage);
             }

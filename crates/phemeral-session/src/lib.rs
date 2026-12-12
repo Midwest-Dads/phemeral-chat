@@ -281,7 +281,7 @@ pub struct PeerSession {
     handshake: Option<HandshakeState>,
     channel: Option<Channel>,
     stage: u8,
-    last_received: Instant,
+    last_confirmed: Instant,
     last_ping: Instant,
     challenge: Option<[u8; 16]>,
 }
@@ -334,7 +334,7 @@ impl PeerSession {
             handshake: Some(h),
             channel: None,
             stage: 0,
-            last_received: Instant::now(),
+            last_confirmed: Instant::now(),
             last_ping: Instant::now(),
             challenge: None,
         })
@@ -349,7 +349,7 @@ impl PeerSession {
         Ok(b)
     }
     pub fn ready(&self) -> bool {
-        self.stage == 4 && self.last_received.elapsed() < Duration::from_secs(35)
+        self.stage == 4 && self.last_confirmed.elapsed() < Duration::from_secs(35)
     }
     fn transport(&mut self, plain: &[u8]) -> Result<Vec<u8>> {
         let mut b = vec![3];
@@ -394,9 +394,11 @@ impl PeerSession {
                     [1] if self.role == 1 && self.stage == 2 => {
                         outbound.push(self.transport(&[2])?);
                         self.stage = 4;
+                        self.last_confirmed = Instant::now();
                     }
                     [2] if self.role == 0 && self.stage == 3 => {
                         self.stage = 4;
+                        self.last_confirmed = Instant::now();
                     }
                     [0x10, rest @ ..] if self.ready() && rest.len() == phemeral_protocol::WIRE => {
                         data = Some(rest.to_vec());
@@ -414,13 +416,13 @@ impl PeerSession {
                                 .is_some_and(|n| n.as_slice() == nonce) =>
                     {
                         self.challenge = None;
+                        self.last_confirmed = Instant::now();
                     }
                     _ => return Err(Invalid),
                 }
             }
             _ => return Err(Invalid),
         }
-        self.last_received = Instant::now();
         Ok(PeerUpdate {
             outbound,
             data,
