@@ -2,7 +2,7 @@ name: Android
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, production/qualification]
 permissions:
   contents: read
 jobs:
@@ -11,10 +11,14 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_BUILD_JOBS: '2'
+      EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact checked-out source
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
@@ -32,7 +36,31 @@ jobs:
       - run: scripts/android/build-native.sh
       - name: Android checks (no signing credentials)
         working-directory: clients/android
-        run: ./gradlew --no-daemon --max-workers=2 lintRelease testReleaseUnitTest assembleRelease
+        run: ./gradlew --no-daemon --max-workers=2 -PrelayEndpoint=wss://relay-test.invalid/v0/ws -PrelayMode=test lintRelease testReleaseUnitTest assembleRelease
+      - name: Inspect unsigned APK content (not production-signing qualification)
+        env:
+          EXPECTED_RELAY_ENDPOINT: wss://relay-test.invalid/v0/ws
+          EXPECTED_RELAY_MODE: test
+        run: |
+          node scripts/android/inspect-unsigned-apk.mjs clients/android/app/build/outputs/apk/release/app-release-unsigned.apk 0.0.1 1 > clients/android/app/build/reports/unsigned-apk-policy.json
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging clients/android/app/build/outputs/apk/release/app-release-unsigned.apk > clients/android/app/build/reports/apk-badging.txt
+      - name: Build disposable debug review APK (networking disabled, no production key)
+        working-directory: clients/android
+        run: ./gradlew --no-daemon --max-workers=2 -PrelayEndpoint= -PrelayMode=test assembleDebug
+      - name: Record debug-only review limitations
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify clients/android/app/build/outputs/apk/debug/app-debug.apk
+          node -e 'const fs=require("node:fs"); fs.writeFileSync("clients/android/app/build/outputs/apk/debug/debug-review.json", JSON.stringify({sourceSha:process.env.EXPECTED_SOURCE_SHA,sha256:require("node:crypto").createHash("sha256").update(fs.readFileSync("clients/android/app/build/outputs/apk/debug/app-debug.apk")).digest("hex"),runId:process.env.GITHUB_RUN_ID,signing:"disposable CI debug key, NOT the Phemeral release certificate",networking:"disabled; no endpoint configured",releaseUpdateCompatible:false,independentSecurityReview:false,physicalAcceptance:false},null,2))'
+      - name: Require unchanged committed build inputs
+        run: git diff --exit-code
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-debug-review
+          path: |
+            clients/android/app/build/outputs/apk/debug/app-debug.apk
+            clients/android/app/build/outputs/apk/debug/debug-review.json
+          retention-days: 7
+          if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
@@ -40,4 +68,6 @@ jobs:
           path: |
             clients/android/app/build/reports/
             clients/android/app/build/test-results/
+            clients/android/app/gradle.lockfile
+            clients/android/gradle/verification-metadata.xml
           retention-days: 7

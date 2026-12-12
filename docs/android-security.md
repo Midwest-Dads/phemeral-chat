@@ -1,42 +1,118 @@
 # Android security foundations and remaining gates
 
-> Historical foundation checks below do not qualify the new application candidate.
-> The Rust mobile authority now implements real bounded pairing/pad state; Android integration
-> is being completed and must pass the [current acceptance matrix](production-acceptance.md),
-> including physical-device tests and independent professional review.
+**The real-client branch is an unqualified review candidate.** Source implementation and automated
+checks are not physical-device acceptance or independent security review. The published 0.0.1
+APK remains the earlier offline/synthetic shell; it does not acquire these features remotely.
+See [the shared acceptance matrix](production-acceptance.md).
 
-## First APK is a shell, not a messenger
+## Authority and persistence
 
-No real pad or pairing material is created. The mobile FFI exposes only a read-only synthetic
-capacity fixture and a version string. It depends on the shared Rust ledger; the Linux plaintext
-`Conversation` store is not part of the mobile dependency graph. This prevents accidental use
-of test storage while we implement/review mobile persistence. A Keystore-protected synthetic
-marker is a storage foundation check, not proof that full pad persistence has been completed.
+Rust owns optical validation/transcript confirmation, directional capacity, replay decisions,
+relay-role authentication, freshness and packet generation. Kotlin transports typed inputs and
+opaque snapshots; it never infers cryptographic readiness from QR completion or relay presence.
+No Linux plaintext `Conversation` persistence is used by the Android client.
 
-## Engineering requirements before real pairing/messaging
+`ProtectedStateStore` uses Android Keystore AES-256-GCM with provider-generated random IVs.
+`EncryptedStateCodec` authenticates format/context and bounds plaintext at 12,000,000 bytes.
+`DurableStateFile` holds an exclusive lifetime lock and serializes reads and plaintext-SHA256 CAS
+with replacement under the same monitor. Its canonical directory identity (UTF8, at most 4096
+bytes) is local-only and enables Rust's process-local single-authority lease. Native objects are
+destroyed before replacing a relationship client; file ownership is released afterward.
 
-- Mobile storage abstraction for core state: authenticated encryption using an Android Keystore
-  protected key, format versions, exclusive ownership and atomic durable commits.
-- Do not release envelopes until consumption is committed; do not release plaintext until replay
-  state is committed. Treat an error after a possible commit as ambiguous. Never refund or reset.
-- Exclude pad/key state from cloud backups and device transfer. Missing/corrupt/mismatched keys,
-  invalid state and failed migrations must fail closed. No silent relationship recreation.
-- Fault injection before/after persistence boundaries; process death, restart and migration tests;
-  physical update acceptance preserving spent slots and pending exchanges.
-- Specify separate relay role credentials/proofs. Never reveal pad/control secrets to the relay.
-- Distinguish capacity from authenticated peer presence and mutual pairing readiness. Offer → Bob
-  reply → Alice final proof must finish before the UI permits sending. Existing headless Alice
-  activation alone is not proof Bob received the final message.
-- Bound and authenticate inputs before changing state. Reject replay/tampering/duplicate top-up.
-- Do not log plaintext, pads, proofs, optical frames or state. No plaintext history in v0.
+Commit order is encrypted temporary write → file sync → atomic rename → directory sync →
+parent sync. No success callback precedes the durability boundary. Read/write/CAS errors poison
+the live adapter. A failure after rename is ambiguous, not grounds for refund/retry/reset. Reopen
+may recover the durable snapshot; it cannot restore a spent allocation. Empty initialization is
+accepted only by an explicitly new native client, never as a resumable relationship.
 
-## Inherent or unresolved limitations
+An encrypted, locked catalog selects one UUID-named relationship store. Retirement commits a
+tombstone. A separate explicit action initializes a different store/key and only then publishes
+its catalog reference. Ambiguous initialization/publication fails closed and closes new handles;
+old stores remain tombstones. Missing keys/state, unknown formats and corruption do not create
+replacement relationships. No automatic migration/reset path is provided.
 
-Keystore encryption and backup exclusions do not defeat a privileged attacker restoring a valid
-old snapshot. No secure-erasure or compromised-device guarantee. A private optical exchange is
-required: anyone recording QR frames can learn the actual transferred pad. FLAG_SECURE does
-not block an external camera. Warn users explicitly before future optical transfer.
+Cloud backup and transfer rules exclude app state on legacy/API31+ paths, in addition to
+`allowBackup=false` and `noBackupFilesDir`. These are mitigations, **not privileged anti-rollback**.
+JVM filesystem fault injection cannot qualify actual Android Keystore, directory fsync, process
+kill or in-place update behavior. Those remain device gates.
 
-The protocol is custom, uses OS randomness and HMAC, and is **not independently reviewed**.
-Do not claim information-theoretic security or use it for sensitive communications. Independent
-protocol/persistence review and resolution of blocking findings remain gates for sensitive use.
+## Lifecycle, optical exchange and UI
+
+One serialized native command actor has a bounded 32-command input channel. Exact owner +
+lifetime capabilities bind UI commands/confirmation dialogs, camera frames, permission results
+and sockets. Scanner start/reset obtains a fresh native scan token. Native `Stale` is ignored,
+not treated as permission to close a replacement socket/client. In-flight scan/offer results are
+checked again before private frames are displayed, including a background/foreground roundtrip.
+Activity `onStop` invalidates tickets, clears displayed state and closes the current transport;
+native `networkClosed` invalidates its exact owner/generation atomically without waiting for a
+storage transaction. Draft/dialog state is keyed to the privacy epoch, not delayed effect cleanup.
+
+CameraX uses preview/image analysis with a bounded luminance copy and QR-only decoding. `PH1:`
+wraps canonical base64 optical frames (71–198 bytes); QR decoded **text**, not QR codeword bytes,
+is passed through the lossless envelope. No photo/gallery/import/export/share feature exists.
+`FLAG_SECURE` is set before content is shown. It cannot stop an external camera: anyone recording
+the private optical exchange may learn the actual transferred pad. Use harmless synthetic data.
+
+Pending optical exchange, local confirmation, authenticated peer confirmation, connectivity and
+delivery are distinct. `needsPeerConfirmation` blocks another replenishment while allowing the
+fresh authenticated connection needed to finish confirmation. READY/ACK here is **not a delivery
+receipt**. Rust, not the UI, gates sends and top-up continuity.
+
+Sending commits consumption before returning ciphertext; receiving commits replay state before
+returning plaintext. Every attempted send is labelled delivery unconfirmed. No automatic resend,
+refund or offline message retry. At most 100 displayed messages are kept in memory, not saved
+state/history. Password-style, non-autocorrect input is a mitigation, not trust in a compromised
+keyboard. Neither JVM/native heap scrubbing nor prevention of screenshots on every OEM is claimed.
+
+## Transport and dependency risk
+
+Networking is disabled without an explicit endpoint. Build and runtime checks require canonical
+`wss://host[:port]/v0/ws`, no credentials/query/fragment. Debug/test builds reject the production
+domain and subdomains; debug tasks reject production mode. Tests must use an authorized isolated
+relay, never production services.
+
+Java-WebSocket is pinned at 1.6.0. `BoundedWebSocketDraft` retains its subclass in `copyInstance`,
+limits each frame/message to 1024 bytes, counts intermediate fragments **before** library
+aggregation, permits at most 64 fragments, bounds upgrade headers at 8192 bytes and limits input
+frame events to 128/second. No compression extension or text application messages. The transport
+bounds its consumer/output queues, connect deadlines and heartbeat checks. SLF4J-nop prevents
+library TRACE payload/header logging. Exceptions and remote close reasons are not logged.
+
+**Known advisory:** [CVE-2026-90584](https://www.cve.org/CVERecord?id=CVE-2026-90584) affects the
+pinned upstream fragmentation path (also reported through 1.6.1). The local pre-aggregation
+byte/fragment guard and regression tests are a mitigation, not an upstream fix or independent
+security clearance. Reassess replacement/upstream fixes before sensitive use.
+
+TLS keeps platform PKIX and contextual HTTPS hostname validation, permits TLS1.2/1.3 and fails
+closed without peer context. Additional checks reject eight known compromised SPKI hashes from
+[OkHttp4.12.1's blocklist](https://github.com/lysine-dev/okhttp/blob/parent-4.12.1/okhttp/src/main/kotlin/okhttp3/internal/tls/CertificateBlocklist.kt),
+including the Android validated/built chain with cached intermediates. This addresses the known
+[CVE-2026-111943 certificate incident](https://publicobject.com/2026/10/20/mitigating-bad-roots-in-okhttp/)
+in addition to OS updates; it does not replace platform validation or protect against every future
+CA compromise. A narrow custom-trust-manager lint suppression is justified only by mandatory
+platform delegation; tests cover rejection, delegation and cached-chain policy. Real Android TLS
+and isolated end-to-end transport still need device qualification.
+
+On 2026-12-12 OSV batch queries of 39 newly observed Maven components and all 114 locked
+release/debug runtime coordinates returned no matches. That is **not** a clean security bill:
+the known fragmentation advisory above was not matched by those package queries. The lockfile
+also freezes dormant AGP/UTP/Kotlin host-tool configurations; it is not an APK-only SBOM or a
+complete host-tool vulnerability assessment. Original actual module versions and all 914 recorded
+artifact checksum sets were retained during final lock review. Only the already-ignored virtual
+`kotlin-stdlib-common:2.2.21` lock coordinate disappeared; actual JVM stdlib remains pinned and
+common metadata remains checksum-verified if resolved. Dependencies/checksums remain
+trust-on-first-resolution, not audited source.
+CameraX's two added arm64 native libraries were checked from the official 1.5.1 AAR for 16KiB
+ELF alignment; actual APK policy separately checks all five allowed native libraries and alignment.
+
+## Non-claims and remaining gates
+
+No independent cryptographic review, information-theoretic security claim, compromised-phone
+protection, StrongBox guarantee, privileged snapshot rollback prevention, guaranteed flash erasure,
+external-camera protection, durable relay revocation, tested iOS support or delivery ACK.
+Replenishment preserves existing unused allocations; suspected compromise requires explicit
+retirement and a new private relationship on trusted phones, not routine top-up.
+
+Physical two-phone cameras, actual protected-storage faults/restarts, real update preservation,
+privacy behavior, isolated WSS interoperability and independent professional review remain gates.
+Do not use the candidate for sensitive communications or describe it as production-ready.

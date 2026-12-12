@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Deliberately no Internet or camera permission in the first shell. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -9,6 +11,8 @@
         android:label="@string/app_name"
         android:icon="@drawable/ic_phemeral"
         android:theme="@style/Theme.Phemeral">
+        <meta-data android:name="chat.phemeral.RELAY_ENDPOINT" android:value="${relayEndpoint}" />
+        <meta-data android:name="chat.phemeral.RELAY_MODE" android:value="${relayMode}" />
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

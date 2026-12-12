@@ -12,6 +12,14 @@ on:
         description: Version name for build (for example 0.0.1)
         type: string
         default: '0.0.1'
+      relay_endpoint:
+        description: Explicit canonical wss://host[:port]/v0/ws endpoint (required for build)
+        type: string
+      relay_mode:
+        description: Explicit endpoint environment for build; this is not deployment approval
+        type: choice
+        options: [test, production]
+        default: test
       candidate_run_id:
         description: Successful build run ID (required for publish)
         type: string
@@ -29,6 +37,8 @@ jobs:
       CARGO_BUILD_JOBS: '2'
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_CODE: ${{ github.run_number }}
+      EXPECTED_RELAY_ENDPOINT: ${{ inputs.relay_endpoint }}
+      EXPECTED_RELAY_MODE: ${{ inputs.relay_mode }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -40,6 +50,8 @@ jobs:
           [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$RELEASE_CODE" =~ ^[1-9][0-9]*$ ]]
           test "$RELEASE_CODE" -lt 2100000000
+          test -n "$EXPECTED_RELAY_ENDPOINT"
+          [[ "$EXPECTED_RELAY_MODE" == test || "$EXPECTED_RELAY_MODE" == production ]]
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
@@ -55,7 +67,9 @@ jobs:
       - run: scripts/android/build-native.sh
       - name: Check unsigned app first
         working-directory: clients/android
-        run: ./gradlew --no-daemon --max-workers=2 lintRelease testReleaseUnitTest assembleRelease
+        run: ./gradlew --no-daemon --max-workers=2 -PrelayEndpoint="$EXPECTED_RELAY_ENDPOINT" -PrelayMode="$EXPECTED_RELAY_MODE" -PreleaseVersion="$RELEASE_VERSION" -PreleaseVersionCode="$RELEASE_CODE" lintRelease testReleaseUnitTest assembleRelease
+      - name: Inspect unsigned content before loading production signing credentials
+        run: node scripts/android/inspect-unsigned-apk.mjs clients/android/app/build/outputs/apk/release/app-release-unsigned.apk "$RELEASE_VERSION" "$RELEASE_CODE"
       - name: Sign release with persistent Phemeral key
         env:
           PHEMERAL_ANDROID_KEYSTORE_BASE64: ${{ secrets.PHEMERAL_ANDROID_KEYSTORE_BASE64 }}
@@ -72,7 +86,8 @@ jobs:
           printf '%s' "$PHEMERAL_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$PHEMERAL_ANDROID_KEYSTORE_PATH"
           unset PHEMERAL_ANDROID_KEYSTORE_BASE64
           clients/android/gradlew -p clients/android --no-daemon --max-workers=2 assembleRelease \
-            -PreleaseVersion="$RELEASE_VERSION" -PreleaseVersionCode="$RELEASE_CODE"
+            -PreleaseVersion="$RELEASE_VERSION" -PreleaseVersionCode="$RELEASE_CODE" \
+            -PrelayEndpoint="$EXPECTED_RELAY_ENDPOINT" -PrelayMode="$EXPECTED_RELAY_MODE"
           mkdir candidate
           cp clients/android/app/build/outputs/apk/release/app-release.apk "candidate/phemeral-android-$RELEASE_VERSION.apk"
       - name: Verify signature, metadata, native alignment and evidence
