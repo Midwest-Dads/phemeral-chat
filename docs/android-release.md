@@ -61,17 +61,17 @@ when planning a release: even a signed candidate can be accessible before public
 
 ## Verify the demo
 
-Version 0.0.3 (version code 6) is the recommended **demo only**. It allows screenshots
-and recording of pairing codes and chats. Use disposable test profiles only and never
+Version 0.0.4 is a **demo only**. It requests Android screen-capture protection;
+verify on both devices. Use disposable test profiles only and never
 record or share pairing codes. Do not use this release for sensitive communication.
 
 Download the APK and its matching .sha256 file from the
-[versioned release](https://github.com/Midwest-Dads/phemeral-chat/releases/tag/android-v0.0.3).
+[versioned release](https://github.com/Midwest-Dads/phemeral-chat/releases/tag/android-v0.0.4).
 From the download directory, using Android SDK Build Tools and GNU coreutils:
 
 ```sh
-sha256sum -c phemeral-android-0.0.3.apk.sha256
-apksigner verify --verbose --print-certs phemeral-android-0.0.3.apk
+sha256sum -c phemeral-android-0.0.4.apk.sha256
+apksigner verify --verbose --print-certs phemeral-android-0.0.4.apk
 ```
 
 Require both checks to succeed and compare the signer certificate SHA-256 with the

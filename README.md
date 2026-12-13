@@ -5,20 +5,20 @@ Two people exchange finite encryption material in person, then spend it on one-t
 usernames or automatic encryption fallback. Independent physical-phone acceptance and professional
 security review are still release gates.
 
-## Android demo · 0.0.3
+## Android demo · 0.0.4
 
-**Screenshots and screen recording are enabled everywhere in this demo**, including
-pairing codes and existing chats. Use two disposable test profiles with harmless data.
+**Experimental demo only.** Keep both phones private, including
+during pairing and while reading chats. Use two disposable test profiles with harmless data.
 Never record or share pairing codes: a recording can expose messages. Do not install
 this demo over an installation containing sensitive conversations.
 
 On two arm64 phones running Android 9 or newer, open the
-[0.0.3 release](https://github.com/Midwest-Dads/phemeral-chat/releases/tag/android-v0.0.3)
-and download **phemeral-android-0.0.3.apk** on each phone. [Verify the APK](docs/android-release.md#verify-the-demo)
+[0.0.4 release](https://github.com/Midwest-Dads/phemeral-chat/releases/tag/android-v0.0.4)
+and download **phemeral-android-0.0.4.apk** on each phone. [Verify the APK](docs/android-release.md#verify-the-demo)
 before installing it. Pair in person and keep both phones online to exchange messages.
 No Play Store installation is required.
 
-## Android names (not in demo 0.0.3)
+## Android names (new in 0.0.4)
 
 Before scanning or showing an offer, use **Edit** beside **My username**. Save a name
 or leave it blank. Use matching upgraded builds: the two phones exchange optional
