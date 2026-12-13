@@ -1275,6 +1275,7 @@ mod concurrency_tests {
         a.mark_peer_confirmed().unwrap();
         b.mark_peer_confirmed().unwrap();
         let mut second = MobileConversation {
+            username: a.username.clone(),
             _authority: a._authority.clone(),
             store: sa.clone(),
             state: a.state.clone(),

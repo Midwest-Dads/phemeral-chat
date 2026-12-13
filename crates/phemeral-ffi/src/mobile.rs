@@ -462,10 +462,20 @@ mod tests {
     fn pair() -> (Arc<MobileClient>, Arc<MobileClient>) {
         let a = MobileClient::create(Arc::new(Memory::default())).unwrap();
         let b = MobileClient::create(Arc::new(Memory::default())).unwrap();
+        a.set_username("andrew".into()).unwrap();
+        b.set_username("sam".into()).unwrap();
         let reply = scan(&b, a.begin_pairing(2, 1).unwrap());
         let final_proof = scan(&a, reply);
         scan(&b, final_proof);
         (a, b)
+    }
+    #[test]
+    fn confirmed_names_and_local_rename_cross_mobile_bindings() {
+        let (a, b) = pair();
+        assert_eq!(b.status().unwrap().peer_name, "andrew");
+        b.rename_peer("Andy".into()).unwrap();
+        assert_eq!(b.status().unwrap().peer_name, "Andy");
+        assert_eq!(a.status().unwrap().peer_name, "sam");
     }
     #[test]
     fn late_handshake_fails_without_polling_and_stale_camera_does_not_close_new_network() {
