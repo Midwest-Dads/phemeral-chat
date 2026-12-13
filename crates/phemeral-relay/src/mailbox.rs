@@ -6,14 +6,22 @@ pub(super) struct Mailbox(Connection);
 impl Mailbox {
     pub async fn open(path: std::path::PathBuf) -> tokio_rusqlite::Result<Self> {
         let db = Connection::open(path).await?;
-        db.call(|c|{
- c.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;
- PRAGMA max_page_count=16384;
- CREATE TABLE IF NOT EXISTS mail(route BLOB NOT NULL, sender INTEGER NOT NULL, id BLOB NOT NULL, digest BLOB NOT NULL, body BLOB, expires INTEGER NOT NULL, PRIMARY KEY(route,sender,id));
- CREATE INDEX IF NOT EXISTS expiration ON mail(expires);
- DELETE FROM mail WHERE expires<=unixepoch();")?;
- Ok(())
- }).await?;
+        db.call(|c| {
+            c.execute_batch(
+                "PRAGMA journal_mode=DELETE;
+                 PRAGMA synchronous=FULL;
+                 PRAGMA secure_delete=ON;
+                 PRAGMA max_page_count=16384;
+                 CREATE TABLE IF NOT EXISTS mail(
+                    route BLOB NOT NULL, sender INTEGER NOT NULL, id BLOB NOT NULL,
+                    digest BLOB NOT NULL, body BLOB, expires INTEGER NOT NULL,
+                    PRIMARY KEY(route,sender,id));
+                 CREATE INDEX IF NOT EXISTS expiration ON mail(expires);
+                 DELETE FROM mail WHERE expires<=unixepoch();",
+            )?;
+            Ok(())
+        })
+        .await?;
         Ok(Self(db))
     }
     pub async fn purge(&self) -> tokio_rusqlite::Result<()> {

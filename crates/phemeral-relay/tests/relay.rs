@@ -536,9 +536,30 @@ async fn offline_mail_across_restart() {
             ws: format!("ws://{addr}/v0/ws"),
         }
     }
+    async fn exchange(phone: &mut Phone) -> String {
+        let packet = raw(&mut phone.socket).await;
+        let update = phone.client.relay_message(phone.generation, packet).unwrap();
+        for p in update.outbound {
+            phone.socket.send(Message::Binary(p.into())).await.unwrap();
+        }
+        phone.received.extend(update.received);
+        update.mail_event
+    }
+    async fn request(phone: &mut Phone, freeze: bool) {
+        let packet = phone
+            .client
+            .fetch_mail(phone.generation, freeze)
+            .unwrap()
+            .unwrap();
+        if !freeze {
+            assert!(phone.client.fetch_mail(phone.generation, false).unwrap().is_none());
+        }
+        phone.socket.send(Message::Binary(packet.into())).await.unwrap();
+    }
     let s = start(&path).await;
     let a = phemeral_ffi::MobileClient::create(Arc::new(Memory::default())).unwrap();
-    let b = phemeral_ffi::MobileClient::create(Arc::new(Memory::default())).unwrap();
+    let store = Arc::new(Memory::default());
+    let b = phemeral_ffi::MobileClient::create(store.clone()).unwrap();
     let reply = scan(&b, a.begin_exchange(3, 2, true).unwrap());
     let proof = scan(&a, reply);
     scan(&b, proof);
@@ -547,31 +568,58 @@ async fn offline_mail_across_restart() {
     drive(&mut a, &mut b, None).await;
     b.socket.close(None).await.unwrap();
     closed(&mut b.socket).await;
-    a.step().await;
+    exchange(&mut a).await;
     assert!(!a.client.status().unwrap().peer_ready);
     for _ in 0..2 {
         a.send("fixture").await;
-        a.step().await;
+        assert_eq!(exchange(&mut a).await, "queued");
         assert!(a.client.status().unwrap().can_deposit);
     }
     assert_eq!(a.client.status().unwrap().remaining, 1);
+    request(&mut a, true).await;
+    assert_eq!(exchange(&mut a).await, "blocked");
+    assert!(a.client.begin_pairing(1, 1).is_err());
+    let alice = a.client.clone();
     drop(a);
     s.stop().await;
     let s = start(&path).await;
     let mut b = Phone::connect(b.client, &s.ws).await;
-    b.step().await;
-    b.step().await;
+    exchange(&mut b).await;
+    exchange(&mut b).await;
+    request(&mut b, false).await;
+    // Close during the durability callback: no ACK or plaintext escapes this generation.
+    *store.1.lock().unwrap() = Some((Arc::downgrade(&b.client), b.generation));
+    let page = raw(&mut b.socket).await;
+    assert!(b.client.relay_message(b.generation, page).is_err());
+    b.socket.close(None).await.unwrap();
+    closed(&mut b.socket).await;
+    drop(b);
+    let bob = phemeral_ffi::MobileClient::resume(store).unwrap();
+    assert_eq!(bob.unread_mail().unwrap().len(), 2);
+    let mut b = Phone::connect(bob, &s.ws).await;
+    exchange(&mut b).await;
+    exchange(&mut b).await;
     for pass in 0..2 {
-        let packet = b.client.fetch_mail(b.generation, false).unwrap().unwrap();
-        assert!(b.client.fetch_mail(b.generation, false).unwrap().is_none());
-        b.socket.send(Message::Binary(packet.into())).await.unwrap();
-        b.step().await;
+        request(&mut b, false).await;
         if pass == 0 {
-            b.step().await;
+            // Exactly one replay page, acknowledged without adding a second copy.
+            assert!(exchange(&mut b).await.is_empty());
         }
-        assert_eq!(b.received.len(), 2);
+        assert_eq!(exchange(&mut b).await, "done");
+        assert!(b.received.is_empty());
         assert_eq!(b.client.unread_mail().unwrap().len(), 2);
     }
+    let mut a = Phone::connect(alice, &s.ws).await;
+    drive(&mut a, &mut b, None).await;
+    request(&mut a, true).await;
+    assert_eq!(exchange(&mut a).await, "frozen");
+    let reply = scan(&b.client, a.client.begin_pairing(1, 1).unwrap());
+    let proof = scan(&a.client, reply);
+    scan(&b.client, proof);
+    assert!(a.client.status().unwrap().mailbox);
+    assert!(a.client.status().unwrap().needs_peer_confirmation);
+    assert_eq!(a.client.status().unwrap().remaining, 2);
+    assert_eq!(b.client.unread_mail().unwrap().len(), 2);
     s.stop().await;
 }
 
