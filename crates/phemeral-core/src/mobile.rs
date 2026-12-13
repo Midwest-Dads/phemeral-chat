@@ -1,10 +1,10 @@
 //! Platform-encrypted mobile storage; never uses the headless filesystem adapter.
 //! Callback success is a durability barrier. Privileged valid rollback is out of scope.
 use crate::{Error, Result};
-use chacha20poly1305::{XChaCha20Poly1305,KeyInit,aead::Aead};
-use phemeral_protocol::mail;
+use chacha20poly1305::{KeyInit, XChaCha20Poly1305, aead::Aead};
 use phemeral_crypto::{self as crypto, SLOT};
 use phemeral_optical::{self as optical, Scan};
+use phemeral_protocol::mail;
 use phemeral_protocol::{self as wire, Header};
 use phemeral_session::{Descriptor, LocalKeys, hash, random, valid_public};
 use serde::{Deserialize, Serialize};
@@ -55,8 +55,8 @@ pub trait SecureStorage: Send + Sync {
 #[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 #[serde(deny_unknown_fields)]
 struct Offer {
- #[serde(default,skip_serializing_if="std::ops::Not::not")]
- mailbox:bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    mailbox: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
     id: [u8; 16],
@@ -111,8 +111,10 @@ impl Offer {
     }
     fn unsigned(&self) -> Vec<u8> {
         let mut b = optical_header(self.name.is_some(), 0).to_vec();
-        if self.mailbox {b[3]=b'3';}
- b.extend(self.id);
+        if self.mailbox {
+            b[3] = b'3';
+        }
+        b.extend(self.id);
         b.extend(self.generation.to_be_bytes());
         b.extend(self.nonce);
         b.extend(self.counts[0].to_be_bytes());
@@ -145,7 +147,7 @@ impl Offer {
             return Err(Error::Rejected);
         }
         let o = Self {
- mailbox:b[3]==b'3',
+            mailbox: b[3] == b'3',
             id: b[5..21].try_into().unwrap(),
             generation: u64::from_be_bytes(b[21..29].try_into().unwrap()),
             nonce: b[29..61].try_into().unwrap(),
@@ -155,7 +157,10 @@ impl Offer {
             alice_peer: b[129..161].try_into().unwrap(),
             previous: b[161..193].try_into().unwrap(),
             material: b[193..end].to_vec(),
-            name: parse_name(if b[3]==b'3'{b'2'}else{b[3]}, &b[end..b.len() - 32])?,
+            name: parse_name(
+                if b[3] == b'3' { b'2' } else { b[3] },
+                &b[end..b.len() - 32],
+            )?,
             auth: b[b.len() - 32..].try_into().unwrap(),
         };
         if !o.valid_fields() {
@@ -164,7 +169,8 @@ impl Offer {
         Ok(o)
     }
     fn valid_fields(&self) -> bool {
-        self.valid_name() && (!self.mailbox || (self.generation==1 && self.name.is_some()))
+        self.valid_name()
+            && (!self.mailbox || (self.generation == 1 && self.name.is_some()))
             && self.id != [0; 16]
             && self.nonce != [0; 32]
             && self.control != [0; 32]
@@ -356,10 +362,10 @@ struct Pending {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct State {
- #[serde(default,skip_serializing_if="Vec::is_empty")]
- unread:Vec<(Vec<u8>,String)>,
- #[serde(default,skip_serializing_if="Vec::is_empty")]
- outgoing:Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unread: Vec<(Vec<u8>, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    outgoing: Vec<u8>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     nickname: String,
     format: u8,
@@ -374,7 +380,9 @@ struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            unread:vec![],outgoing:vec![],nickname: String::new(),
+            unread: vec![],
+            outgoing: vec![],
+            nickname: String::new(),
             format: 1,
             revision: 0,
             deleted: false,
@@ -387,15 +395,27 @@ impl Default for State {
     }
 }
 impl State {
- fn mailbox(&self)->bool{self.epochs.first().is_some_and(|e|e.offer.mailbox)}
- fn cipher(&self,sender:u8)->Result<XChaCha20Poly1305>{
- let epoch=self.epochs.last().ok_or(Error::NotPaired)?;
- let mut context=domain(b"Phemeral/mailbox/v1\0",&epoch.commitment());context.push(sender);
- let key=zeroize::Zeroizing::new(crypto::tag(&epoch.offer.control,&context));
- Ok(XChaCha20Poly1305::new((&*key).into()))
- }
+    fn mailbox(&self) -> bool {
+        self.epochs.first().is_some_and(|e| e.offer.mailbox)
+    }
+    fn cipher(&self, sender: u8) -> Result<XChaCha20Poly1305> {
+        let epoch = self.epochs.last().ok_or(Error::NotPaired)?;
+        let mut context = domain(b"Phemeral/mailbox/v1\0", &epoch.commitment());
+        context.push(sender);
+        let key = zeroize::Zeroizing::new(crypto::tag(&epoch.offer.control, &context));
+        Ok(XChaCha20Poly1305::new((&*key).into()))
+    }
     fn valid(&self) -> bool {
-        if (!self.mailbox()&&(!self.outgoing.is_empty()||!self.unread.is_empty())) || (!self.outgoing.is_empty() && self.outgoing.len()!=mail::SIZE) || self.unread.len()>100 || self.unread.iter().any(|(id,t)|id.len()!=mail::ID||wire::encode(t).is_none()){return false;}
+        if (!self.mailbox() && (!self.outgoing.is_empty() || !self.unread.is_empty()))
+            || (!self.outgoing.is_empty() && self.outgoing.len() != mail::SIZE)
+            || self.unread.len() > 100
+            || self
+                .unread
+                .iter()
+                .any(|(id, t)| id.len() != mail::ID || wire::encode(t).is_none())
+        {
+            return false;
+        }
         if !valid_name(&self.nickname) || (self.epochs.is_empty() && !self.nickname.is_empty()) {
             return false;
         }
@@ -513,7 +533,8 @@ impl State {
         for e in &mut self.epochs {
             e.offer.control.zeroize();
         }
-        self.outgoing.clear();self.awaiting_peer = true;
+        self.outgoing.clear();
+        self.awaiting_peer = true;
         self.epochs.push(Epoch {
             offer: p.offer,
             reply,
@@ -702,12 +723,16 @@ impl MobileConversation {
         })
     }
     pub fn begin_pairing(&mut self, alice: u16, bob: u16) -> Result<Vec<Vec<u8>>> {
-        self.start_exchange(alice,bob,false)
+        self.start_exchange(alice, bob, false)
     }
-    pub fn start_exchange(&mut self,alice:u16,bob:u16,mailbox:bool)->Result<Vec<Vec<u8>>>{
+    pub fn start_exchange(&mut self, alice: u16, bob: u16, mailbox: bool) -> Result<Vec<Vec<u8>>> {
         let size = material_size([alice, bob])?;
         let name = if self.state.epochs.is_empty() {
-            if mailbox {Some(self.username.clone().unwrap_or_default())}else{self.username.clone()}
+            if mailbox {
+                Some(self.username.clone().unwrap_or_default())
+            } else {
+                self.username.clone()
+            }
         } else {
             None
         };
@@ -722,7 +747,7 @@ impl MobileConversation {
             let mut material = vec![0; size];
             getrandom::fill(&mut material).map_err(|_| Error::Random)?;
             let mut o = Offer {
- mailbox:mailbox && s.epochs.is_empty(),
+                mailbox: mailbox && s.epochs.is_empty(),
                 name,
                 id: rnd()?,
                 generation: 1,
@@ -791,7 +816,7 @@ impl MobileConversation {
                 if bytes.len() < 5 || &bytes[..3] != b"PHO" {
                     return Err(Error::Rejected);
                 }
-                if !matches!(bytes[3], b'1' | b'2') && !(bytes[3]==b'3' && bytes[4]==0) {
+                if !(matches!(bytes[3], b'1' | b'2') || bytes[3] == b'3' && bytes[4] == 0) {
                     return Err(Error::UnsupportedOpticalVersion);
                 }
                 let username = self.username.clone().unwrap_or_default();
@@ -927,14 +952,30 @@ impl MobileConversation {
         }
         Ok(())
     }
-    pub fn mailbox(&self)->bool{self.state.mailbox()}
-    pub fn unread(&self)->Result<Vec<(Vec<u8>,String)>> {self.ensure_current()?;Ok(self.state.unread.clone())}
-    pub fn read_mail(&mut self,ids:Vec<Vec<u8>>)->Result<()> {
-       if ids.len()>100{return Err(Error::Limit);}
-       self.transact(|s|{s.unread.retain(|(id,_)|!ids.contains(id));Ok(())})
+    pub fn mailbox(&self) -> bool {
+        self.state.mailbox()
     }
-    pub fn stored(&mut self,id:&[u8])->Result<()> {
-      self.transact(|s|{if id.len()!=mail::ID || !s.outgoing.starts_with(id){return Err(Error::Rejected);} s.outgoing.clear();Ok(())})
+    pub fn unread(&self) -> Result<Vec<(Vec<u8>, String)>> {
+        self.ensure_current()?;
+        Ok(self.state.unread.clone())
+    }
+    pub fn read_mail(&mut self, ids: Vec<Vec<u8>>) -> Result<()> {
+        if ids.len() > 100 {
+            return Err(Error::Limit);
+        }
+        self.transact(|s| {
+            s.unread.retain(|(id, _)| !ids.contains(id));
+            Ok(())
+        })
+    }
+    pub fn stored(&mut self, id: &[u8]) -> Result<()> {
+        self.transact(|s| {
+            if id.len() != mail::ID || !s.outgoing.starts_with(id) {
+                return Err(Error::Rejected);
+            }
+            s.outgoing.clear();
+            Ok(())
+        })
     }
     /// Caller enforces peer readiness for legacy or authenticated relay for mail.
     pub fn prepare(&mut self, text: &str) -> Result<Vec<u8>> {
@@ -959,58 +1000,81 @@ impl MobileConversation {
             };
             let envelope = crypto::seal(header, e.slot(role == 1, index)?, frame);
             e.erase_slot(role == 1, index);
-            if !s.mailbox(){return Ok(envelope);}
-            let id=rnd::<{mail::ID}>()?;
-            let mut object=id.to_vec();
-            object.extend(s.cipher(role as u8)?.encrypt((&id).into(),envelope.as_slice()).map_err(|_|Error::Rejected)?);
+            if !s.mailbox() {
+                return Ok(envelope);
+            }
+            let id = rnd::<{ mail::ID }>()?;
+            let mut object = id.to_vec();
+            object.extend(
+                s.cipher(role as u8)?
+                    .encrypt((&id).into(), envelope.as_slice())
+                    .map_err(|_| Error::Rejected)?,
+            );
             // No automatic retry. A subsequent explicit send abandons any uncertain object.
-            s.outgoing=object.clone();Ok(object)
+            s.outgoing = object.clone();
+            Ok(object)
         })
     }
     pub fn open(&mut self, bytes: &[u8]) -> Result<String> {
-        if self.mailbox(){return Err(Error::Rejected);}
-        self.transact(|s| Self::consume(s,bytes)?.ok_or(Error::Rejected))
+        if self.mailbox() {
+            return Err(Error::Rejected);
+        }
+        self.transact(|s| Self::consume(s, bytes)?.ok_or(Error::Rejected))
     }
-    pub fn receive_page(&mut self,page:&[u8])->Result<Vec<String>>{
-        if !self.mailbox() || self.state.awaiting_peer || page.is_empty() || page.len()>mail::SIZE*mail::BATCH || !page.len().is_multiple_of(mail::SIZE){return Err(Error::Rejected);}
-        self.transact(|s|{
-            let cipher=s.cipher(1-s.role.ok_or(Error::NotPaired)?)?;
-            let mut received=vec![];
-            for object in page.chunks_exact(mail::SIZE){
-               let (id,body)=object.split_at(mail::ID);
-               let nonce:[u8;mail::ID]=id.try_into().map_err(|_|Error::Rejected)?;
-               let inner=cipher.decrypt((&nonce).into(),body).map_err(|_|Error::Rejected)?;
-               if let Some(text)=Self::consume(s,&inner)?{
-                  if s.unread.len()>=100{return Err(Error::Limit);}
-                  s.unread.push((id.to_vec(),text.clone()));received.push(text);
-               }
+    pub fn receive_page(&mut self, page: &[u8]) -> Result<Vec<String>> {
+        if !self.mailbox()
+            || self.state.awaiting_peer
+            || page.is_empty()
+            || page.len() > mail::SIZE * mail::BATCH
+            || !page.len().is_multiple_of(mail::SIZE)
+        {
+            return Err(Error::Rejected);
+        }
+        self.transact(|s| {
+            let cipher = s.cipher(1 - s.role.ok_or(Error::NotPaired)?)?;
+            let mut received = vec![];
+            for object in page.chunks_exact(mail::SIZE) {
+                let (id, body) = object.split_at(mail::ID);
+                let nonce: [u8; mail::ID] = id.try_into().map_err(|_| Error::Rejected)?;
+                let inner = cipher
+                    .decrypt((&nonce).into(), body)
+                    .map_err(|_| Error::Rejected)?;
+                if let Some(text) = Self::consume(s, &inner)? {
+                    if s.unread.len() >= 100 {
+                        return Err(Error::Limit);
+                    }
+                    s.unread.push((id.to_vec(), text.clone()));
+                    received.push(text);
+                }
             }
             Ok(received)
         })
     }
-    fn consume(s:&mut State,bytes:&[u8])->Result<Option<String>>{
+    fn consume(s: &mut State, bytes: &[u8]) -> Result<Option<String>> {
         let h = Header::parse(bytes).ok_or(Error::Rejected)?;
-            if s.deleted || s.pending.is_some() {
-                return Err(Error::Pending);
-            }
-            let role = s.role.ok_or(Error::NotPaired)?;
-            if h.to_alice == (role == 1) {
-                return Err(Error::Rejected);
-            }
-            let e = s
-                .epochs
-                .iter_mut()
-                .find(|e| e.offer.id == h.id && e.offer.generation == h.generation)
-                .ok_or(Error::Rejected)?;
-            let index = usize::from(h.index);
-            if e.seen.get(index)==Some(&true){return Ok(None);}
-            if e.seen.get(index) != Some(&false) {
-                return Err(Error::Rejected);
-            }
-            let text = crypto::open(e.slot(h.to_alice, h.index)?, bytes).ok_or(Error::Rejected)?;
-            e.seen[index] = true;
-            e.erase_slot(h.to_alice, h.index);
-            Ok(Some(text))
+        if s.deleted || s.pending.is_some() {
+            return Err(Error::Pending);
+        }
+        let role = s.role.ok_or(Error::NotPaired)?;
+        if h.to_alice == (role == 1) {
+            return Err(Error::Rejected);
+        }
+        let e = s
+            .epochs
+            .iter_mut()
+            .find(|e| e.offer.id == h.id && e.offer.generation == h.generation)
+            .ok_or(Error::Rejected)?;
+        let index = usize::from(h.index);
+        if e.seen.get(index) == Some(&true) {
+            return Ok(None);
+        }
+        if e.seen.get(index) != Some(&false) {
+            return Err(Error::Rejected);
+        }
+        let text = crypto::open(e.slot(h.to_alice, h.index)?, bytes).ok_or(Error::Rejected)?;
+        e.seen[index] = true;
+        e.erase_slot(h.to_alice, h.index);
+        Ok(Some(text))
     }
     pub fn delete(&mut self) -> Result<()> {
         self.transact(|s| {
@@ -1060,18 +1124,39 @@ mod tests {
         }
     }
     #[test]
-    fn atomic_mail_crash_tamper_and_replay(){
- let sa=Arc::new(Memory::default());let sb=Arc::new(Memory::default());
- let mut a=MobileConversation::create(sa.clone()).unwrap();let mut b=MobileConversation::create(sb.clone()).unwrap();
- let reply=scan_all(&mut b,a.start_exchange(3,2,true).unwrap()).frames;
- let proof=scan_all(&mut a,reply).frames;scan_all(&mut b,proof);
- assert!(a.prepare("test").is_err());a.mark_peer_confirmed().unwrap();b.mark_peer_confirmed().unwrap();
- let object=a.prepare("test").unwrap(); assert!(a.state.outgoing==object);
- let mut invalid=object.clone();invalid[0]^=1;assert!(b.receive_page(&invalid).is_err());assert!(a.receive_page(&object).is_err());
- *sb.fault.lock().unwrap()=2; assert!(b.receive_page(&object).is_err());drop(b);*sb.fault.lock().unwrap()=0;
- let mut b=MobileConversation::resume(sb).unwrap();assert!(b.receive_page(&object).unwrap().is_empty());assert_eq!(b.unread().unwrap().len(),1);
- b.read_mail(vec![object[..mail::ID].to_vec()]).unwrap();assert!(b.receive_page(&object).unwrap().is_empty());assert!(b.unread().unwrap().is_empty());
- *sa.fault.lock().unwrap()=2;assert!(a.prepare("test").is_err());drop(a);let a=MobileConversation::resume(sa).unwrap();assert_eq!(a.status().unwrap().remaining,1);assert_eq!(a.state.outgoing.len(),mail::SIZE);
+    fn atomic_mail_crash_tamper_and_replay() {
+        let sa = Arc::new(Memory::default());
+        let sb = Arc::new(Memory::default());
+        let mut a = MobileConversation::create(sa.clone()).unwrap();
+        let mut b = MobileConversation::create(sb.clone()).unwrap();
+        let reply = scan_all(&mut b, a.start_exchange(3, 2, true).unwrap()).frames;
+        let proof = scan_all(&mut a, reply).frames;
+        scan_all(&mut b, proof);
+        assert!(a.prepare("test").is_err());
+        a.mark_peer_confirmed().unwrap();
+        b.mark_peer_confirmed().unwrap();
+        let object = a.prepare("test").unwrap();
+        assert!(a.state.outgoing == object);
+        let mut invalid = object.clone();
+        invalid[0] ^= 1;
+        assert!(b.receive_page(&invalid).is_err());
+        assert!(a.receive_page(&object).is_err());
+        *sb.fault.lock().unwrap() = 2;
+        assert!(b.receive_page(&object).is_err());
+        drop(b);
+        *sb.fault.lock().unwrap() = 0;
+        let mut b = MobileConversation::resume(sb).unwrap();
+        assert!(b.receive_page(&object).unwrap().is_empty());
+        assert_eq!(b.unread().unwrap().len(), 1);
+        b.read_mail(vec![object[..mail::ID].to_vec()]).unwrap();
+        assert!(b.receive_page(&object).unwrap().is_empty());
+        assert!(b.unread().unwrap().is_empty());
+        *sa.fault.lock().unwrap() = 2;
+        assert!(a.prepare("test").is_err());
+        drop(a);
+        let a = MobileConversation::resume(sa).unwrap();
+        assert_eq!(a.status().unwrap().remaining, 1);
+        assert_eq!(a.state.outgoing.len(), mail::SIZE);
     }
     #[test]
     fn names_are_confirmed_once_and_nicknames_stay_local() {

@@ -1,6 +1,5 @@
 //! Authenticated relay candidate. See qualification gates in production-protocol.md.
 mod mailbox;
-use phemeral_session::mail;
 use axum::{
     Router,
     extract::{
@@ -12,6 +11,7 @@ use axum::{
     routing::get,
 };
 use futures_util::StreamExt;
+use phemeral_session::mail;
 use phemeral_session::{AuthServer, Channel, Descriptor, FORWARD, MAX_PACKET, canonical_origin};
 use std::{
     collections::HashMap,
@@ -89,7 +89,7 @@ struct Peer {
 #[derive(Default)]
 struct Routes(HashMap<[u8; 32], [Option<Peer>; 2]>);
 struct Inner {
- mailbox:Option<mailbox::Mailbox>,
+    mailbox: Option<mailbox::Mailbox>,
     config: Config,
     handshakes: Semaphore,
     ready: AtomicBool,
@@ -118,7 +118,7 @@ impl Relay {
         assert!(canonical_origin(&config.origin).is_ok());
         assert!(!config.heartbeat.is_zero() && config.pong_timeout > config.heartbeat);
         Self(Arc::new(Inner {
- mailbox:None,
+            mailbox: None,
             handshakes: Semaphore::new(config.max_handshakes),
             config,
             ready: AtomicBool::new(true),
@@ -131,15 +131,27 @@ impl Relay {
             rejected_frames: AtomicU64::new(0),
         }))
     }
-    pub async fn with_mailbox(config:Config,path:std::path::PathBuf)->tokio_rusqlite::Result<Self>{
- let mut relay=Self::new(config);
- Arc::get_mut(&mut relay.0).unwrap().mailbox=Some(mailbox::Mailbox::open(path).await?);
- let weak=Arc::downgrade(&relay.0);
- tokio::spawn(async move {loop {tokio::time::sleep(Duration::from_secs(30)).await;let Some(inner)=weak.upgrade() else {break};if !inner.ready.load(Ordering::Relaxed){break;}
- if inner.mailbox.as_ref().unwrap().purge().await.is_err(){tracing::error!("mail expiry unavailable");}
- }});
- Ok(relay)
- }
+    pub async fn with_mailbox(
+        config: Config,
+        path: std::path::PathBuf,
+    ) -> tokio_rusqlite::Result<Self> {
+        let mut relay = Self::new(config);
+        Arc::get_mut(&mut relay.0).unwrap().mailbox = Some(mailbox::Mailbox::open(path).await?);
+        let weak = Arc::downgrade(&relay.0);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                let Some(inner) = weak.upgrade() else { break };
+                if !inner.ready.load(Ordering::Relaxed) {
+                    break;
+                }
+                if inner.mailbox.as_ref().unwrap().purge().await.is_err() {
+                    tracing::error!("mail expiry unavailable");
+                }
+            }
+        });
+        Ok(relay)
+    }
     pub fn stats(&self) -> Stats {
         let active_connections = self.0.admission.lock().unwrap().active;
         let active_routes = self.0.routes.lock().unwrap().0.len();
@@ -394,57 +406,57 @@ async fn connection(relay: Relay, mut socket: WebSocket, _lease: Lease) {
     let mut frames = 0usize;
     loop {
         tokio::select! {
-            biased;
-            _ = shutdown.changed() => break,
-            _ = cancelled.changed() => break,
-            _ = async {
-                if let Some(since) = waiting_since {
-                    tokio::time::sleep_until((since + config.unmatched_timeout).into()).await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => break,
-            _ = heartbeat.tick() => {
-                if last_pong.elapsed() >= config.pong_timeout || !send(&mut socket, Message::Ping(vec![0].into()), config.write_timeout).await { break; }
-            }
-            message = rx.recv() => {
-                let Some(bytes) = message else { break; };
-                if bytes.len() == 2 && matches!(bytes[0], REGISTERED | PRESENCE) {
-                    waiting_since = if bytes[1] == 0 { Some(Instant::now()) } else { None };
-                }
-                let Ok(packet) = channel.seal(&bytes) else { break; };
-                if !send(&mut socket, Message::Binary(packet.into()), config.write_timeout).await { break; }
-            }
-            message = socket.next() => {
-                if window.elapsed() >= Duration::from_secs(1) { window = Instant::now(); frames = 0; }
-                frames += 1;
-                if frames > config.frames_per_second {
-                    relay.0.rejected_frames.fetch_add(1, Ordering::Relaxed);
-                    break;
-                }
-                match message {
-                    Some(Ok(Message::Binary(bytes))) => {
-                        let Ok(plain)=channel.open(&bytes) else {break};
- if plain.first()!=Some(&FORWARD){
- let Some(db)=&relay.0.mailbox else {break};
- let Ok(response)=db.handle(registration.id,role,plain).await else {break};
- if response[0]==mail::STORED {
- let routes=relay.0.routes.lock().unwrap();
- if let Some(other)=routes.0.get(&registration.id).and_then(|p|p[1-registration.role].as_ref()) {if other.outgoing.try_send(vec![mail::CHANGED]).is_err(){other.cancel.send_replace(true);}}
- }
- let Ok(packet)=channel.seal(&response) else {break};
- if !send(&mut socket,Message::Binary(packet.into()),config.write_timeout).await{break;}
- }else if registration.forward(plain).is_err() {
-                            relay.0.rejected_frames.fetch_add(1, Ordering::Relaxed);
-                            break;
-                        }
-                    },
-                    Some(Ok(Message::Pong(bytes))) if bytes.as_ref() == [0] => { last_pong = Instant::now(); },
-                    Some(Ok(Message::Ping(_))) => {}, // tungstenite automatically queues the bounded pong.
-                    _ => break,
-                }
-            }
+                   biased;
+                   _ = shutdown.changed() => break,
+                   _ = cancelled.changed() => break,
+                   _ = async {
+                       if let Some(since) = waiting_since {
+                           tokio::time::sleep_until((since + config.unmatched_timeout).into()).await;
+                       } else {
+                           std::future::pending::<()>().await;
+                       }
+                   } => break,
+                   _ = heartbeat.tick() => {
+                       if last_pong.elapsed() >= config.pong_timeout || !send(&mut socket, Message::Ping(vec![0].into()), config.write_timeout).await { break; }
+                   }
+                   message = rx.recv() => {
+                       let Some(bytes) = message else { break; };
+                       if bytes.len() == 2 && matches!(bytes[0], REGISTERED | PRESENCE) {
+                           waiting_since = if bytes[1] == 0 { Some(Instant::now()) } else { None };
+                       }
+                       let Ok(packet) = channel.seal(&bytes) else { break; };
+                       if !send(&mut socket, Message::Binary(packet.into()), config.write_timeout).await { break; }
+                   }
+                   message = socket.next() => {
+                       if window.elapsed() >= Duration::from_secs(1) { window = Instant::now(); frames = 0; }
+                       frames += 1;
+                       if frames > config.frames_per_second {
+                           relay.0.rejected_frames.fetch_add(1, Ordering::Relaxed);
+                           break;
+                       }
+                       match message {
+                           Some(Ok(Message::Binary(bytes))) => {
+                               let Ok(plain)=channel.open(&bytes) else {break};
+        if plain.first()!=Some(&FORWARD){
+        let Some(db)=&relay.0.mailbox else {break};
+        let Ok(response)=db.handle(registration.id,role,plain).await else {break};
+        if response[0]==mail::STORED {
+        let routes=relay.0.routes.lock().unwrap();
+        if let Some(other)=routes.0.get(&registration.id).and_then(|p|p[1-registration.role].as_ref()) {if other.outgoing.try_send(vec![mail::CHANGED]).is_err(){other.cancel.send_replace(true);}}
         }
+        let Ok(packet)=channel.seal(&response) else {break};
+        if !send(&mut socket,Message::Binary(packet.into()),config.write_timeout).await{break;}
+        }else if registration.forward(plain).is_err() {
+                                   relay.0.rejected_frames.fetch_add(1, Ordering::Relaxed);
+                                   break;
+                               }
+                           },
+                           Some(Ok(Message::Pong(bytes))) if bytes.as_ref() == [0] => { last_pong = Instant::now(); },
+                           Some(Ok(Message::Ping(_))) => {}, // tungstenite automatically queues the bounded pong.
+                           _ => break,
+                       }
+                   }
+               }
     }
     // Unregister before close I/O so no traffic enters a draining connection.
     drop(registration);
