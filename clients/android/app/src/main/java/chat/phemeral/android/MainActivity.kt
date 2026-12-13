@@ -284,6 +284,7 @@ private fun SessionScreen(state: ClientUiState, model: ConversationSession, appW
                     }
                     Page.PAIR -> {
                         if (confirmed) {
+                            if (state.mailbox) Text("Check both mailboxes before replenishing. Start only when together: this pauses the old mailbox for 24 hours.")
                             Text("Starting a scan, showing a code or replenishing disconnects this chat and clears messages and drafts.")
                             Text(when {
                                 state.needsPeerConfirmation -> "Finish the exchange on both phones and connect before replenishing."
@@ -291,6 +292,7 @@ private fun SessionScreen(state: ClientUiState, model: ConversationSession, appW
                                 else -> "Ask the person who showed the first code to start replenishment. Scan their code here."
                             })
                         } else if (state.phase == "unpaired") Text("One phone shows a code. The other scans it.")
+                        if (BuildConfig.TEST_RELAY && !confirmed) Text("New test pairs use a temporary mailbox. The relay sees timing and holds encrypted messages up to 24 hours.")
                         Text("Pair privately with the intended person. Recording codes can expose messages. Never photograph or share them.")
                     }
                     Page.CODE -> {
@@ -465,32 +467,32 @@ private fun Conversation(
             enabled = network && state.canPull(list.canScrollForward),
             onRefresh = { model.pull(state.actions) }
         )) {
-        LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true,
-            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom)) {
-            items(state.messages.asReversed(), key = { it.key }) { line ->
-                val colors = MaterialTheme.colorScheme
-                Column(Modifier.fillMaxWidth(), horizontalAlignment = if (line.outgoing) Alignment.End else Alignment.Start) {
-                    Text(if (line.outgoing) "You" else state.peerName, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                    Surface(shape = MaterialTheme.shapes.large,
-                        color = if (line.outgoing) colors.primary else colors.surfaceVariant,
-                        contentColor = if (line.outgoing) colors.onPrimary else colors.onSurfaceVariant) {
-                        Text(line.text, Modifier.widthIn(max = 300.dp).padding(horizontal = 16.dp, vertical = 10.dp))
+            LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true,
+                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom)) {
+                items(state.messages.asReversed(), key = { it.key }) { line ->
+                    val colors = MaterialTheme.colorScheme
+                    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (line.outgoing) Alignment.End else Alignment.Start) {
+                        Text(if (line.outgoing) "You" else state.peerName, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        Surface(shape = MaterialTheme.shapes.large,
+                            color = if (line.outgoing) colors.primary else colors.surfaceVariant,
+                            contentColor = if (line.outgoing) colors.onPrimary else colors.onSurfaceVariant) {
+                            Text(line.text, Modifier.widthIn(max = 300.dp).padding(horizontal = 16.dp, vertical = 10.dp))
+                        }
+                        Text(if (line.queued) "Queued" else if (line.outgoing) "Delivery unconfirmed" else "Authenticated incoming message",
+                            style = MaterialTheme.typography.labelSmall)
                     }
-                    Text(if (line.queued) "Queued" else if (line.outgoing) "Delivery unconfirmed" else "Authenticated incoming message",
-                        style = MaterialTheme.typography.labelSmall)
+                }
+                item {
+                    Text(if (state.mailbox) "Pull down to check mail. Queued messages expire after 24 hours. No automatic resend or refund."
+                        else "Messages clear when the app backgrounds. No offline queue, automatic resend or spent-send refund.",
+                        style = MaterialTheme.typography.bodySmall)
+                    if (state.needsPeerConfirmation || (!state.mailbox && !state.peerReady)) Text("Connect both phones to finish authentication.")
+                    if (!state.mailbox) Text(state.notice, style = MaterialTheme.typography.bodySmall)
                 }
             }
-            item {
-                Text(if (state.mailbox) "Pull down to check mail. Queued messages expire after 24 hours. No automatic resend or refund."
-                    else "Messages clear when the app backgrounds. No offline queue, automatic resend or spent-send refund.",
-                    style = MaterialTheme.typography.bodySmall)
-                if (state.needsPeerConfirmation || (!state.mailbox && !state.peerReady)) Text("Connect both phones to finish authentication.")
-                if (!state.mailbox) Text(state.notice, style = MaterialTheme.typography.bodySmall)
-            }
-        }
-        if (state.mailbox) PullToRefreshDefaults.Indicator(
-            modifier = Modifier.align(Alignment.TopCenter), state = pull, isRefreshing = state.refreshing)
+            if (state.mailbox) PullToRefreshDefaults.Indicator(
+                modifier = Modifier.align(Alignment.TopCenter), state = pull, isRefreshing = state.refreshing)
         }
         if (remaining == 0uL) {
             TextButton(onClick = details) { Text("No sends left · Meet in person to replenish") }

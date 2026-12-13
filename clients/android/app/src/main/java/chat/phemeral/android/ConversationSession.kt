@@ -80,6 +80,9 @@ internal class ConversationSession(
     private val actionEpoch = AtomicLong(0)
     private var actionTicket: ActionTicket? = null
     private var nativeGeneration: Pair<NativeClientHandle, ULong>? = null
+    // These vetoes survive a full command channel or a ticket invalidated by navigation.
+    private val paused = AtomicBoolean(false)
+    private val resetSync = AtomicBoolean(false)
     private val sync = MailRefresh()
     private var rotation: Pair<ActionTicket, Command.Begin>? = null
     private var wantConnection = false
@@ -122,6 +125,10 @@ internal class ConversationSession(
                 for (command in commands) {
                     if (!alive.get()) { releaseCommand(command); break }
                     try {
+                        if (resetSync.getAndSet(false)) finishSync()
+                        if (paused.get() && !sync.disconnected) {
+                            sync.disconnect(); finishSync(); wantConnection = false; stopCurrentSocket()
+                        }
                         if (active.get()?.live?.get() != true) invalidateNative()
                         if (!mutableState.value.fatal) execute(command)
                     } catch (_: MobileException.Storage) { fatalStorage() }
@@ -156,7 +163,7 @@ internal class ConversationSession(
         scanEpoch.incrementAndGet()
         mutableState.update { it.copy(actions = null, scanner = false, scanTicket = null,
             frames = emptyList(), privacyEpoch = it.privacyEpoch + 1) }
-        commands.trySend(Command.Wake)
+        if (value) commands.trySend(Command.Wake)
         Unit
     }
 
@@ -169,6 +176,7 @@ internal class ConversationSession(
         synchronized(lifecycleLock) {
             foreground.set(value)
             if (!value) {
+                resetSync.set(true)
                 selected.set(false)
                 reading.set(false)
                 stopCurrentSocket()
@@ -216,6 +224,7 @@ internal class ConversationSession(
     internal fun connect(ticket: ActionTicket?) = user(ticket, Command.Connect)
     internal fun disconnect(ticket: ActionTicket?) {
         if (ticket == null || !valid(ticket)) return
+        paused.set(true)
         active.get()?.takeIf { it.owner === ticket.owner }?.let { closeConnection(it) }
         mutableState.update { it.copy(peerReady = false, connection = "Offline") }
         user(ticket, Command.Disconnect)
@@ -254,11 +263,8 @@ internal class ConversationSession(
                 refresh()
                 val ui = mutableState.value
                 if (ui.mailbox && ui.phase == "confirmed" && ui.frames.isEmpty() && !ui.scanner && foreground.get()) {
-                    restoreUnread()
-                    if (!sync.disconnected) {
-                        wantConnection = true
-                        if (!ui.needsPeerConfirmation) startSync()
-                    }
+                    if (selected.get() || sync.disconnected || ui.needsPeerConfirmation) restoreUnread()
+                    if (!selected.get()) startSync() // The chat screen requests its own check on entry.
                 }
                 maybeConnect()
             }
@@ -305,10 +311,12 @@ internal class ConversationSession(
             Command.Connect -> {
                 scanEpoch.incrementAndGet()
                 mutableState.update { it.copy(scanner = false, scanTicket = null) }
+                paused.set(false)
                 sync.connect()
                 wantConnection = true; retryAt = 0; maybeConnect()
             }
             Command.Disconnect -> {
+                paused.set(true)
                 sync.disconnect(); finishSync(); wantConnection = false
                 stopCurrentSocket(); invalidateNative(); refresh("Disconnected. Tap Connect to resume.")
             }
@@ -401,7 +409,12 @@ internal class ConversationSession(
 
     private fun startSync() {
         val ui = mutableState.value
-        if (!ui.mailbox || !foreground.get() || ui.needsPeerConfirmation || !sync.begin(SystemClock.elapsedRealtime())) return
+        if (!ui.mailbox || !foreground.get() || paused.get() || sync.disconnected || ui.scanner || ui.frames.isNotEmpty()) return
+        if (ui.needsPeerConfirmation) {
+            wantConnection = true; maybeConnect(); return
+        }
+        if (!sync.begin(SystemClock.elapsedRealtime())) return
+        restoreUnread() // Also recover a receipt committed during a previous socket close.
         mutableState.update { it.copy(refreshing = foreground.get()) }
         wantConnection = true; retryAt = 0
         maybeConnect()
@@ -502,7 +515,12 @@ internal class ConversationSession(
     }
     private fun maybeConnect() {
         val now = SystemClock.elapsedRealtime()
-        if (!wantConnection || !foreground.get() || mutableState.value.fatal || client().status().phase != "confirmed" || active.get() != null || now < retryAt || now - lastStarted < 1_000) return
+        if (paused.get() || !wantConnection || !foreground.get() || mutableState.value.fatal || client().status().phase != "confirmed" || active.get() != null || now < retryAt || now - lastStarted < 1_000) return
+        if (!BuildConfig.TEST_RELAY && mutableState.value.mailbox) {
+            wantConnection = false
+            refresh("This mailbox requires an isolated test relay.")
+            return
+        }
         if (BuildConfig.RELAY_ENDPOINT.isEmpty()) {
             wantConnection = false
             refresh("Networking disabled: no test relay endpoint was configured in this APK.")
@@ -524,7 +542,7 @@ internal class ConversationSession(
             }
         })
         val installed = synchronized(lifecycleLock) {
-            foreground.get() && alive.get() && active.compareAndSet(null, connection)
+            !paused.get() && foreground.get() && alive.get() && active.compareAndSet(null, connection)
         }
         if (!installed) { connection.transport.close(); return }
         lastStarted = now
