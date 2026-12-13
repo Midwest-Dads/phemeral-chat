@@ -51,15 +51,27 @@ CI verifies the unsigned release variant and uploads reports only. Do not build 
 share debug APKs. Only a separately approved release candidate signed with the permanent
 certificate can qualify update preservation. Never clear a real relationship for testing.
 
+## Multiple conversations
+
+Use **Chats → + New chat** to pair in person. Open each confirmed chat and tap Connect on both phones.
+Back returns to Chats without disconnecting. Each row shows a local disambiguator, readiness, remaining
+outgoing capacity and unread activity (no text preview). Tap an unfinished row to resume its exchange.
+Details manages one chat; retirement is local and irreversible, not remote revocation. The limit of 12
+listed chats includes incomplete and unavailable entries to bound resources. No group messaging.
+
+Existing single-store installations (including 0.0.4) upgrade in place on first successful open.
+Older clients cannot read the new catalog. Do not downgrade, uninstall or clear data. History, unread
+markers and drafts are volatile; pairing and slot consumption remain durable.
+
 ## Persistence and callback boundaries
 
 Order: encrypt → temporary file write → file sync → atomic rename → directory sync → parent
 sync. Successful callback return means these operations finished. Any failure poisons that live
 adapter. A crash after rename may have committed; reopening reads durable state without refund.
-A catalog publishes a replacement only after new native initialization committed. Old stores
+The catalog publishes an additional relationship only after new native initialization committed. Old stores
 remain tombstones; ambiguous catalog publication closes the new handle and fails closed.
 
-Native operations run on one bounded command actor. The nonblocking native `networkClosed`
+Native operations run on one shared worker with a bounded mailbox per chat. The nonblocking native `networkClosed`
 exception invalidates the exact owner/generation immediately from transport/lifecycle callbacks.
 Sockets, camera scans, permission results and user confirmations carry exact-client/lifetime
 capabilities. Stale camera results are checked before native work and again before showing QR
@@ -109,7 +121,7 @@ suggestions, `OldTargetApi` and unsupported ChromeOS/x86; there is no broad lint
 
 Use harmless synthetic data and a test relay only. Never record codes, names or chat contents.
 
-- Check system light/dark mode, large text, keyboard insets and Back. Chats represents the one active relationship, not a history. About shows review limits and relay mode.
+- Check system light/dark mode, large text, keyboard insets and Back. Chats lists independent relationships, not saved message history. About shows review limits and relay mode.
 - Pair in person. Check allocation limits, camera denial/retry, stopping a partial scan and recovering the saved offer/reply after backgrounding. Exercise manual and cycling frames. Open chat after the final scan; verify backing out and rotating does not redisplay a dismissed code.
 - Connect both phones. Check waiting, offline, ready, 126-byte UTF-8 input, unconfirmed sends, and clearing messages and drafts on background. Check local renaming under Details.
 - Exhaust one direction; verify incoming messages still work. Use Details → Manage in-person exchange for final-code recovery and replenishment. Verify only the original displayer starts replenishment and unused sends survive. Check cancel/confirm retirement and separate fresh setup.

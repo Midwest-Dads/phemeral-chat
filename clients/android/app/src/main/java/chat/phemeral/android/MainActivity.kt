@@ -82,13 +82,88 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun PhemeralScreen(state: ClientUiState, model: ClientViewModel, appWindow: android.view.Window) {
+private fun PhemeralScreen(directory: Directory, model: ClientViewModel, appWindow: android.view.Window) {
+    val selected = directory.selected
+    androidx.compose.runtime.key(directory.epoch, selected) {
+        if (selected != null) {
+            val state by selected.state.collectAsState()
+            SessionScreen(state, selected, appWindow, directory.label(selected.id)) {
+                model.navigate(selected, null, directory.epoch)
+            }
+        } else {
+            var about by remember { mutableStateOf(false) }
+            val page = when {
+                !directory.foreground || !directory.ready -> Page.STATUS
+                about -> Page.ABOUT
+                else -> Page.HOME
+            }
+            val capture = capturePolicy(page, appWindow)
+            BackHandler(enabled = about) { about = false }
+            Surface(Modifier.fillMaxSize()) {
+                Column(Modifier.systemBarsPadding().verticalScroll(remember { ScrollState(0) }).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (page == Page.STATUS) {
+                        Text(if (directory.failure) "Protected catalog unavailable. Reopen the app; do not clear data." else "Phemeral")
+                    } else if (about) {
+                        TextButton(onClick = { about = false }) { Text("Back to Chats") }
+                        SafetyInfo()
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Chats", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
+                            TextButton(enabled = !directory.creating, onClick = { about = true }) { Text("About") }
+                        }
+                        Text(if (capture) "Demo · Screen capture enabled · Test data only" else "Experimental · Test data only")
+                        Button(enabled = directory.canAdd && !directory.creating,
+                            onClick = { model.newChat(directory.epoch) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (directory.creating) "Creating…" else "+ New chat")
+                        }
+                        if (directory.creationFailed) Text("Could not initialize a new chat. Existing chats were kept.")
+                        if (!directory.canAdd) Text(if (directory.rows.size >= ConversationCatalog.LIMIT)
+                            "Chat limit reached. Retire a chat to make room." else "Original pairing unavailable. No reset performed.")
+                        if (directory.rows.isEmpty()) Text("Pair two phones in person to start chatting.")
+                        directory.rows.forEach { (id, session) ->
+                            androidx.compose.runtime.key(id) {
+                                val label = directory.label(id)
+                                if (session == null) Text("$label · Unavailable. Reopen the app; do not clear data.")
+                                else {
+                                    val row by session.state.collectAsState()
+                                    ListItem(
+                                        headlineContent = { Text(row.peerName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        leadingContent = { PeerIcon() },
+                                        supportingContent = { Text("$label · ${row.rowStatus()}") },
+                                        trailingContent = { if (row.unread) Badge { Text("Unread") } },
+                                        modifier = Modifier.clickable(enabled = row.initialized && !row.fatal && !directory.creating) {
+                                            model.navigate(null, session, directory.epoch)
+                                        })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun capturePolicy(page: Page, appWindow: android.view.Window): Boolean {
+    val capture = page.demoCaptureAllowed(BuildConfig.VERSION_NAME, BuildConfig.DEBUG)
+    androidx.compose.runtime.DisposableEffect(appWindow, capture) {
+        if (capture) appWindow.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        else appWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { appWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+    }
+    return capture
+}
+
+@Composable
+private fun SessionScreen(state: ClientUiState, model: ConversationSession, appWindow: android.view.Window,
+                          label: String, home: () -> Unit) {
     val context = LocalContext.current
     var permissionDenied by remember { mutableStateOf(false) }
     var draft by remember(state.privacyEpoch) { mutableStateOf("") }
     var editingPeer by remember(state.privacyEpoch, state.actions) { mutableStateOf<Boolean?>(null) }
     var confirmDelete by remember(state.privacyEpoch) { mutableStateOf<ActionTicket?>(null) }
-    var confirmNew by remember(state.privacyEpoch) { mutableStateOf<ActionTicket?>(null) }
     var pendingScan by remember(state.privacyEpoch) { mutableStateOf<ScanTicket?>(null) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         permissionDenied = !granted
@@ -105,36 +180,33 @@ private fun PhemeralScreen(state: ClientUiState, model: ClientViewModel, appWind
         }
         Unit
     }
-    var requested by remember(state.phase, state.foreground) { mutableStateOf(Page.HOME) }
+    var requested by remember(state.phase) { mutableStateOf(state.initialPage()) }
     val page = state.page(requested)
-    val capture = page.demoCaptureAllowed(BuildConfig.VERSION_NAME, BuildConfig.DEBUG)
-    androidx.compose.runtime.DisposableEffect(appWindow, capture) {
-        if (capture) appWindow.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        else appWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose { appWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+    capturePolicy(page, appWindow)
+    androidx.compose.runtime.DisposableEffect(model, page) {
+        model.readingChat(page == Page.CHAT)
+        onDispose { model.readingChat(false) }
     }
     val confirmed = state.phase == "confirmed"
     val back: () -> Unit = {
         when (page) {
             Page.SCAN -> model.resetScanner(state.actions, state.scanTicket)
-            Page.CODE -> { requested = Page.HOME; model.closeCode(state.frames) }
+            Page.CODE -> { model.closeCode(state.frames); home() }
             Page.DETAILS -> requested = Page.CHAT
-            Page.PAIR -> requested = if (confirmed) Page.DETAILS else Page.HOME
-            else -> requested = Page.HOME
+            Page.PAIR -> if (confirmed) requested = Page.DETAILS else home()
+            else -> home()
         }
     }
-    val nested = page != Page.HOME && page != Page.STATUS
-    BackHandler(enabled = nested, onBack = back)
+    BackHandler(onBack = back)
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.systemBarsPadding().imePadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                if (nested) IconButton(onClick = back) { Icon(painterResource(R.drawable.nav_back), "Back") }
+                IconButton(onClick = back) { Icon(painterResource(R.drawable.nav_back), "Back") }
                 if (page == Page.CHAT) PeerIcon()
-                Text(if (page == Page.CHAT) state.peerName else page.title,
+                Text(if (page == Page.CHAT) "$label · ${state.peerName}" else page.title,
                     Modifier.weight(1f).padding(8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleLarge)
-                if (page == Page.HOME) TextButton(onClick = { requested = Page.ABOUT }) { Text("About") }
                 if (page == Page.CHAT) TextButton(onClick = { requested = Page.DETAILS }) { Text("Details") }
             }
             if (page == Page.CHAT) {
@@ -146,31 +218,11 @@ private fun PhemeralScreen(state: ClientUiState, model: ClientViewModel, appWind
                 when (page) {
                     Page.STATUS -> Text(if (state.foreground) state.notice else "Phemeral")
                     Page.ABOUT -> SafetyInfo()
-                    Page.HOME -> {
-                        Text(if (capture) "Demo · Screen capture enabled · Test data only" else "Experimental · Test data only", style = MaterialTheme.typography.labelLarge)
-                        when (state.phase) {
-                            "confirmed" -> ListItem(
-                                headlineContent = { Text(state.peerName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                leadingContent = { PeerIcon() }, supportingContent = { Text("${state.remaining} sends left") },
-                                modifier = Modifier.clickable { requested = Page.CHAT })
-                            "deleted" -> {
-                                Text("Relationship retired on this phone only. Ask the other person to retire it too. If compromised, pair again on trusted phones.")
-                                Button(enabled = canOperate, onClick = { confirmNew = state.actions }) { Text("Start fresh") }
-                            }
-                            else -> {
-                                val first = state.phase == "unpaired"
-                                PeerIcon()
-                                Text(if (first) "Pair two phones in person to start chatting." else "Your exchange is saved. Finish it with the same person.")
-                                Button(enabled = canOperate, onClick = { requested = Page.PAIR }) {
-                                    Text(if (first) "Pair in person" else "Resume pairing")
-                                }
-                            }
-                        }
-                    }
+                    Page.HOME -> TextButton(onClick = home) { Text("Back to Chats") }
                     Page.DETAILS -> {
                         PeerIcon()
                         Text(state.peerName, style = MaterialTheme.typography.titleLarge)
-                        Text("Names are not verified. ${state.remaining} sends left.")
+                        Text("$label · Names are not verified. ${state.remaining} sends left.")
                         TextButton(enabled = canOperate, onClick = { editingPeer = true }) { Text("Rename on this phone") }
                         Text(state.connection)
                         if (state.connection != "Offline") TextButton(onClick = { model.disconnect(state.actions) }) { Text("Disconnect") }
@@ -266,13 +318,9 @@ private fun PhemeralScreen(state: ClientUiState, model: ClientViewModel, appWind
             dismissButton = { TextButton(onClick = { editingPeer = null }) { Text("Cancel") } })
     }
     confirmDelete?.let { ticket -> AlertDialog(onDismissRequest = { confirmDelete = null }, title = { Text("Retire this relationship?") },
-        text = { Text("Stops this phone's sessions and commits a tombstone. Pads cannot be recovered. This does not remotely revoke a stolen key or guarantee erasure from flash/snapshots.") },
+        text = { Text("Stops only this chat on this phone and commits a tombstone. Pads cannot be recovered. This does not remotely revoke a stolen key or guarantee erasure from flash/snapshots.") },
         confirmButton = { TextButton(onClick = { confirmDelete = null; model.delete(ticket) }) { Text("Retire") } },
         dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } }) }
-    confirmNew?.let { ticket -> AlertDialog(onDismissRequest = { confirmNew = null }, title = { Text("Start a different relationship?") },
-        text = { Text("Creates a fresh protected store and keys after the old tombstone. No old slots are restored or reused. Pair privately again; the other phone must also retire its old relationship.") },
-        confirmButton = { TextButton(onClick = { confirmNew = null; model.newAfterDeletion(ticket) }) { Text("Create new") } },
-        dismissButton = { TextButton(onClick = { confirmNew = null }) { Text("Cancel") } }) }
 }
 
 

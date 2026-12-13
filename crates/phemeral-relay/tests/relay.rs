@@ -574,3 +574,34 @@ async fn offline_mail_across_restart() {
     }
     s.stop().await;
 }
+
+#[tokio::test]
+async fn simultaneous_routes_survive_sibling_disconnect_and_reconnect() {
+    let s = Server::start(Config::default()).await;
+    let (a, b, ab) = pair();
+    let (other, c, ac) = pair();
+    let mut first = Authorized::connect(&s.ws, &a, &ab, 0).await;
+    let mut second = Authorized::connect(&s.ws, &other, &ac, 0).await;
+    assert_eq!(first.recv().await, [REGISTERED, 0]);
+    assert_eq!(second.recv().await, [REGISTERED, 0]);
+    let mut left = Authorized::connect(&s.ws, &b, &ab, 1).await;
+    let mut right = Authorized::connect(&s.ws, &c, &ac, 1).await;
+    assert_eq!(left.recv().await, [REGISTERED, 1]);
+    assert_eq!(right.recv().await, [REGISTERED, 1]);
+    assert_eq!(first.recv().await, [PRESENCE, 1]);
+    assert_eq!(second.recv().await, [PRESENCE, 1]);
+    left.send(&[FORWARD, 3, 1]).await;
+    right.send(&[FORWARD, 3, 2]).await;
+    assert_eq!(second.recv().await, [FORWARD, 3, 2]);
+    assert_eq!(first.recv().await, [FORWARD, 3, 1]);
+    for _ in 0..3 {
+        left.socket.close(None).await.unwrap();
+        assert_eq!(first.recv().await, [PRESENCE, 0]);
+        second.send(&[FORWARD, 3, 3]).await;
+        assert_eq!(right.recv().await, [FORWARD, 3, 3]);
+        left = Authorized::connect(&s.ws, &b, &ab, 1).await;
+        assert_eq!(left.recv().await, [REGISTERED, 1]);
+        assert_eq!(first.recv().await, [PRESENCE, 1]);
+    }
+    s.stop().await;
+}

@@ -1285,6 +1285,27 @@ mod tests {
         b.mark_peer_confirmed().unwrap();
     }
     #[test]
+    fn simultaneous_relationships_isolate_slots_rotation_and_retirement() {
+        let (mut a, mut b, _, _) = pair();
+        let (mut other, mut c, store, _) = pair();
+        let packet = a.prepare("one").unwrap();
+        assert!(c.open(&packet).is_err());
+        assert!(b.open(&packet).is_ok());
+        assert!(a.prepare("two").is_ok());
+        assert!(a.prepare("three").is_err());
+        assert_eq!(other.status().unwrap().remaining, 2);
+        let independent = other.prepare("separate").unwrap();
+        transfer(&mut a, &mut b);
+        assert_eq!(a.status().unwrap().remaining, 2);
+        a.delete().unwrap();
+        assert!(c.open(&independent).is_ok());
+        assert!(c.open(&independent).is_err());
+        drop(other);
+        let mut resumed = MobileConversation::resume(store).unwrap();
+        assert_eq!(resumed.status().unwrap().remaining, 1);
+        assert!(c.open(&resumed.prepare("last").unwrap()).is_ok());
+    }
+    #[test]
     fn message_accounting_survives_rotation_and_resume() {
         let (mut a, mut b, sa, sb) = pair();
         let first = a.prepare("first").unwrap();

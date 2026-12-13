@@ -51,4 +51,13 @@ class LifetimeTicketTest {
             assertFalse(displayed.get(10, TimeUnit.SECONDS))
         } finally { finish.countDown(); worker.shutdownNow() }
     }
+    @Test fun switchingBackCannotRevivePreviousActionsAtAnEqualNetworkGeneration() {
+        val a = Owner(1)
+        val b = Owner(1)
+        val queued = LifetimeTicket(7, a)
+        assertFalse(queued.matches(7, b, true))
+        assertFalse(queued.matches(7, a, false))
+        assertFalse(queued.matches(9, a, true))
+        assertTrue(LifetimeTicket(9, a).matches(9, a, true))
+    }
 }

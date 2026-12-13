@@ -4,16 +4,22 @@ import android.content.Context
 import java.util.UUID
 import java.security.MessageDigest
 
-/**
- * Authenticated, lifetime-locked active-store catalog. A deleted relationship remains a tombstone.
- * Only a second explicit user action creates a NEW store/key; errors never trigger replacement.
- */
-internal class ClientRepository private constructor(
+/** Serialized on the coordinator worker. Native ownership ends before its lifetime lock. */
+internal class ClientRepository<T : AutoCloseable> private constructor(
     private val catalog: DurableStateFile,
     private val openStore: (String, Boolean) -> DurableStateFile,
-    var active: DurableStateFile,
+    private val initialize: (DurableStateFile) -> T,
+    private val deleted: (T) -> Boolean,
 ) : AutoCloseable {
+    private class Entry<T : AutoCloseable>(val store: DurableStateFile, val handle: T) : AutoCloseable {
+        override fun close() = try { handle.close() } finally { store.close() }
+    }
+    private val entries = mutableMapOf<String, Entry<T>>()
     private var failed = false
+    private var snapshot = byteArrayOf()
+    var ids = emptyList<String>()
+        private set
+    fun handle(id: String): T? = entries[id]?.handle
 
     // Separate installation profile. Never replace a relationship or its catalog
     // to recover an unavailable profile. No names in file paths or key aliases.
@@ -32,56 +38,102 @@ internal class ClientRepository private constructor(
         name
     }
 
-    /** Caller must first verify the old native client's durable phase is deleted and destroy it. */
-    fun <T : AutoCloseable> createAfterDeletion(initialize: (DurableStateFile) -> T): T {
-        check(!failed) { "Storage unavailable" }
-        val identifier = UUID.randomUUID().toString()
-        var nextStore: DurableStateFile? = null
-        var nextClient: T? = null
+    private fun acquire(id: String, fresh: Boolean): Entry<T> {
+        val store = openStore(id, fresh)
         try {
-            nextStore = openStore(identifier, true)
-            nextClient = initialize(nextStore)
-            // Publish catalog only AFTER new core initialization committed durably.
-            catalog.commit(MessageDigest.getInstance("SHA-256").digest(catalog.load()), identifier.toByteArray(Charsets.US_ASCII))
-            val previous = active
-            active = nextStore
-            previous.close()
-            return nextClient
-        } catch (failure: Exception) {
-            failed = true
-            try { nextClient?.close() } catch (cleanup: Exception) { failure.addSuppressed(cleanup) }
-            try { nextStore?.close() } catch (cleanup: Exception) { failure.addSuppressed(cleanup) }
+            return Entry(store, initialize(store))
+        } catch (failure: Throwable) {
+            store.close()
             throw failure
         }
     }
 
+    private fun restore() {
+        snapshot = catalog.load()
+        if (catalog.newlyCreated) {
+            check(snapshot.isEmpty())
+            publish(emptyList())
+            return
+        }
+        val previous = ConversationCatalog.decode(snapshot)
+        val retained = previous.filter { id ->
+            val entry = try {
+                acquire(id, false)
+            } catch (_: Exception) {
+                // Keep the exact reference unavailable. Never create a replacement.
+                return@filter true
+            }
+            entries[id] = entry
+            val retired = try { deleted(entry.handle) } catch (_: Exception) {
+                entries.remove(id)?.close()
+                return@filter true
+            }
+            if (retired) entries.remove(id)?.close()
+            !retired
+        }
+        ids = retained
+        // Never upgrade an unreadable legacy store. Defer until it can be validated.
+        if (snapshot.size == 36 && retained.any { it !in entries }) {
+            failed = true
+        } else if (snapshot.size == 36 || retained != previous) publish(retained)
+    }
+
+    val canAdd get() = !failed && ids.size < ConversationCatalog.LIMIT
+
+    private fun publish(next: List<String>) {
+        check(!failed)
+        failed = true // No further mutations if CAS, rename or sync is ambiguous.
+        val bytes = ConversationCatalog.encode(next)
+        catalog.commit(MessageDigest.getInstance("SHA-256").digest(snapshot), bytes)
+        snapshot = bytes
+        ids = next
+        failed = false
+    }
+
+    fun add(): String {
+        check(canAdd)
+        val id = UUID.randomUUID().toString()
+        check(id !in ids)
+        val entry = acquire(id, true)
+        try {
+            check(!deleted(entry.handle))
+            val initialized = entry.store.load()
+            try { check(initialized.isNotEmpty()) } finally { initialized.fill(0) }
+            publish(ids + id)
+            entries[id] = entry
+            return id
+        } catch (failure: Throwable) {
+            entry.close()
+            throw failure
+        }
+    }
+
+    /** Native deletion must have committed; restore also reconciles interrupted retirement. */
+    fun retire(id: String, owner: T) {
+        check(!failed && handle(id) === owner && deleted(owner))
+        publish(ids - id)
+        entries.remove(id)?.close()
+    }
+
     override fun close() {
         failed = true
-        try { active.close() } finally { catalog.close() }
+        try { entries.values.forEach { runCatching { it.close() } } } finally { catalog.close() }
     }
 
     companion object {
-        fun open(context: Context): ClientRepository {
-            val catalog = ProtectedStateStore.open(context, "client-catalog-v1", "phemeral.storage.client.catalog.v1")
-            return open(catalog) { id, create ->
-                ProtectedStateStore.open(context, "client-$id", "phemeral.storage.client.relationship.$id", create)
-            }
-        }
+        fun open(context: Context): ClientRepository<NativeClientHandle> = open(
+            ProtectedStateStore.open(context, "client-catalog-v1", "phemeral.storage.client.catalog.v1"),
+            { id, create -> ProtectedStateStore.open(context, "client-$id", "phemeral.storage.client.relationship.$id", create) },
+            { NativeClientHandle.open(it) }, { it.client.status().phase == "deleted" }
+        )
 
-        internal fun open(catalog: DurableStateFile, factory: (String, Boolean) -> DurableStateFile): ClientRepository {
-            var store: DurableStateFile? = null
-            try {
-                val id = if (catalog.newlyCreated) UUID.randomUUID().toString() else {
-                    val bytes = catalog.load()
-                    check(bytes.size == 36) { "Catalog invalid" }
-                    String(bytes, Charsets.US_ASCII).also { check(UUID.fromString(it).toString() == it) { "Catalog invalid" } }
-                }
-                store = factory(id, catalog.newlyCreated)
-                if (catalog.newlyCreated) catalog.commit(MessageDigest.getInstance("SHA-256").digest(byteArrayOf()), id.toByteArray(Charsets.US_ASCII))
-                return ClientRepository(catalog, factory, store)
-            } catch (failure: Exception) {
-                try { store?.close() } catch (cleanup: Exception) { failure.addSuppressed(cleanup) }
-                try { catalog.close() } catch (cleanup: Exception) { failure.addSuppressed(cleanup) }
+        internal fun <T : AutoCloseable> open(
+            catalog: DurableStateFile, factory: (String, Boolean) -> DurableStateFile,
+            initialize: (DurableStateFile) -> T, deleted: (T) -> Boolean,
+        ): ClientRepository<T> {
+            val repo = ClientRepository(catalog, factory, initialize, deleted)
+            try { repo.restore(); return repo } catch (failure: Throwable) {
+                repo.close()
                 throw failure
             }
         }
