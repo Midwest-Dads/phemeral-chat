@@ -53,7 +53,7 @@ internal fun Directory.label(id: String): String {
 }
 
 internal fun ClientUiState.hidden() = copy(
-    username = "", peerName = "Peer", foreground = false, peerReady = false, connection = "Offline",
+    refreshing = false, username = "", peerName = "Peer", foreground = false, peerReady = false, connection = "Offline",
     scanner = false, scanTicket = null, actions = null, frames = emptyList(), messages = emptyList(),
     unread = false, privacyEpoch = privacyEpoch + 1,
 )

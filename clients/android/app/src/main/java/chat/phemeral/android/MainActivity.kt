@@ -32,6 +32,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.pullToRefresh
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
@@ -187,6 +193,9 @@ private fun SessionScreen(state: ClientUiState, model: ConversationSession, appW
         model.readingChat(page == Page.CHAT)
         onDispose { model.readingChat(false) }
     }
+    LaunchedEffect(page, state.actions) {
+        if (page == Page.CHAT && state.mailbox && state.actions != null) model.pull(state.actions)
+    }
     val confirmed = state.phase == "confirmed"
     val back: () -> Unit = {
         when (page) {
@@ -210,7 +219,7 @@ private fun SessionScreen(state: ClientUiState, model: ConversationSession, appW
                 if (page == Page.CHAT) TextButton(onClick = { requested = Page.DETAILS }) { Text("Details") }
             }
             if (page == Page.CHAT) {
-                Conversation(state, draft, { draft = it }, {
+                Conversation(state, model, draft, { draft = it }, {
                     if (canOperate && state.canSend(draft) && model.send(state.actions, draft)) draft = ""
                 }, { model.connect(state.actions) }, { model.disconnect(state.actions) }, { requested = Page.DETAILS })
             } else Column(Modifier.fillMaxWidth().verticalScroll(remember(page) { ScrollState(0) }).padding(20.dp),
@@ -355,7 +364,7 @@ private fun PeerIcon() {
 private fun SafetyInfo() {
     Text("Experimental · Use harmless test data only. Not independently security reviewed or physically qualified.")
     Text("Recording codes can expose messages. Screen-capture protection cannot stop an external camera.")
-    Text("No accounts, cloud recovery, offline queue or saved message history. No protection against a compromised phone or privileged valid-snapshot rollback.")
+    Text("No accounts or cloud recovery. Test mailboxes hold encrypted messages for up to 24 hours. Unread messages stay encrypted on this phone until displayed. No protection against a compromised phone or privileged valid-snapshot rollback.")
     Text(when {
         BuildConfig.RELAY_ENDPOINT.isEmpty() -> "Networking disabled · no test relay configured"
         BuildConfig.TEST_RELAY -> "Test relay · production service blocked"
@@ -384,9 +393,10 @@ private fun Allocation(replenish: Boolean, enabled: Boolean, begin: (Int, Int) -
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Conversation(
-    state: ClientUiState, draft: String, change: (String) -> Unit, send: () -> Unit,
+    state: ClientUiState, model: ConversationSession, draft: String, change: (String) -> Unit, send: () -> Unit,
     connect: () -> Unit, disconnect: () -> Unit, details: () -> Unit
 ) {
     val online = state.connection != "Offline"
@@ -401,9 +411,25 @@ private fun Conversation(
                 Text(if (online) "Disconnect" else "Connect")
             }
         }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), reverseLayout = true,
+        val list = rememberLazyListState()
+        val pull = rememberPullToRefreshState()
+        if (state.mailbox) {
+            Text(state.notice, style = MaterialTheme.typography.bodySmall)
+            LaunchedEffect(state.actions, state.messages) {
+                snapshotFlow { list.layoutInfo.visibleItemsInfo.map { it.key }.toSet() }.collect { visible ->
+                    val ids = state.messages.filter { it.key in visible }.mapNotNull { it.mailId }
+                    if (ids.isNotEmpty()) model.viewed(state.actions, ids)
+                }
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth().pullToRefresh(
+            isRefreshing = state.refreshing, state = pull,
+            enabled = network && state.canPull(list.canScrollForward),
+            onRefresh = { model.pull(state.actions) }
+        )) {
+        LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true,
             verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom)) {
-            items(state.messages.asReversed()) { line ->
+            items(state.messages.asReversed(), key = { it.key }) { line ->
                 val colors = MaterialTheme.colorScheme
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = if (line.outgoing) Alignment.End else Alignment.Start) {
                     Text(if (line.outgoing) "You" else state.peerName, maxLines = 1,
@@ -413,16 +439,20 @@ private fun Conversation(
                         contentColor = if (line.outgoing) colors.onPrimary else colors.onSurfaceVariant) {
                         Text(line.text, Modifier.widthIn(max = 300.dp).padding(horizontal = 16.dp, vertical = 10.dp))
                     }
-                    Text(if (line.outgoing) "Delivery unconfirmed" else "Authenticated incoming message",
+                    Text(if (line.queued) "Queued" else if (line.outgoing) "Delivery unconfirmed" else "Authenticated incoming message",
                         style = MaterialTheme.typography.labelSmall)
                 }
             }
             item {
-                Text("Messages clear when the app backgrounds. No offline queue, automatic resend or spent-send refund.",
+                Text(if (state.mailbox) "Pull down to check mail. Queued messages expire after 24 hours. No automatic resend or refund."
+                    else "Messages clear when the app backgrounds. No offline queue, automatic resend or spent-send refund.",
                     style = MaterialTheme.typography.bodySmall)
-                if (!state.peerReady) Text("Connect both phones to finish authentication.")
-                Text(state.notice, style = MaterialTheme.typography.bodySmall)
+                if (state.needsPeerConfirmation || (!state.mailbox && !state.peerReady)) Text("Connect both phones to finish authentication.")
+                if (!state.mailbox) Text(state.notice, style = MaterialTheme.typography.bodySmall)
             }
+        }
+        if (state.mailbox) PullToRefreshDefaults.Indicator(
+            modifier = Modifier.align(Alignment.TopCenter), state = pull, isRefreshing = state.refreshing)
         }
         if (remaining == 0uL) {
             TextButton(onClick = details) { Text("No sends left · Meet in person to replenish") }
@@ -433,7 +463,7 @@ private fun Conversation(
                 OutlinedTextField(value = draft, onValueChange = {
                     if (it.toByteArray(Charsets.UTF_8).size <= 126) change(it)
                 }, modifier = Modifier.weight(1f), placeholder = { Text("Message") },
-                    enabled = enabled && state.peerReady, maxLines = 3, shape = MaterialTheme.shapes.extraLarge,
+                    enabled = enabled && (state.peerReady || state.mailbox), maxLines = 3, shape = MaterialTheme.shapes.extraLarge,
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { send() }))
                 Button(enabled = enabled && state.canSend(draft), onClick = send) { Text("Send") }
