@@ -80,6 +80,7 @@ private fun PhemeralScreen(state: ClientUiState, model: ClientViewModel) {
     var draft by remember(state.privacyEpoch) { mutableStateOf("") }
     var aliceCount by remember { mutableStateOf("5") }
     var bobCount by remember { mutableStateOf("5") }
+    var editingPeer by remember(state.privacyEpoch, state.actions) { mutableStateOf<Boolean?>(null) }
     var confirmDelete by remember(state.privacyEpoch) { mutableStateOf<ActionTicket?>(null) }
     var confirmNew by remember(state.privacyEpoch) { mutableStateOf<ActionTicket?>(null) }
     var pendingScan by remember(state.privacyEpoch) { mutableStateOf<ScanTicket?>(null) }
@@ -105,7 +106,13 @@ private fun PhemeralScreen(state: ClientUiState, model: ClientViewModel) {
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
             Text("PHEMERAL", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-            Text("Privacy starts in person.", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.headlineMedium)
+            if (state.phase == "confirmed") {
+                TextButton(enabled = canOperate, onClick = { editingPeer = true }) {
+                    Text(state.peerName, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.headlineMedium)
+                }
+                Text("Tap to rename on this phone · Names are not verified", style = MaterialTheme.typography.labelMedium)
+            } else Text("Privacy starts in person.", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.headlineMedium)
         }
         item {
             Card(Modifier.fillMaxWidth()) {
@@ -127,6 +134,13 @@ private fun PhemeralScreen(state: ClientUiState, model: ClientViewModel) {
             if (state.phase == "confirmed" && state.remaining == 0uL) Text("Send capacity exhausted. No encryption fallback. Meet in person to replenish.", color = MaterialTheme.colorScheme.onSurface)
         }
         if (canOperate && state.phase != "deleted") {
+            if (state.phase == "unpaired" || state.phase == "confirmed") item {
+                OutlinedTextField(value = state.username, onValueChange = {}, readOnly = true, singleLine = true,
+                    label = { Text("My username (optional)") }, modifier = Modifier.fillMaxWidth(),
+                    trailingIcon = { TextButton(enabled = !state.scanner, onClick = { editingPeer = false }) { Text("Edit") } })
+                Text(if (state.phase == "unpaired") "Shared with the other phone when you pair." else "Changes apply to future pairings only.")
+                if (state.profileUnavailable) Text("Profile storage unavailable. Check the name shown before pairing.", color = MaterialTheme.colorScheme.error)
+            }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = startScan) { Text("Scan nearby exchange") }
@@ -190,7 +204,8 @@ private fun PhemeralScreen(state: ClientUiState, model: ClientViewModel) {
         items(state.messages) { line ->
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp)) {
-                    Text(if (line.outgoing) "You · delivery unconfirmed" else "Peer · authenticated", style = MaterialTheme.typography.labelMedium)
+                    Text(if (line.outgoing) "You" else state.peerName, maxLines = 1, style = MaterialTheme.typography.titleSmall)
+                    Text(if (line.outgoing) "Delivery unconfirmed" else "Authenticated incoming message", style = MaterialTheme.typography.labelMedium)
                     Text(line.text)
                 }
             }
@@ -204,6 +219,26 @@ private fun PhemeralScreen(state: ClientUiState, model: ClientViewModel) {
         }
         item { Text("Phemeral ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · Android 9+ · arm64", style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    }
+    editingPeer?.let { peer ->
+        var value by remember(peer) { mutableStateOf(if (peer) state.peerName else state.username) }
+        val valid = validLabel(value)
+        AlertDialog(onDismissRequest = { editingPeer = null },
+            title = { Text(if (peer) "Rename on this phone" else "My username") },
+            text = {
+                Column {
+                    OutlinedTextField(value, { if (it.length <= 96) value = it }, singleLine = true, isError = !valid,
+                        label = { Text(if (peer) "Local nickname" else "My username (optional)") },
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false))
+                    Text(if (!valid) "Use up to 48 UTF-8 bytes without control characters."
+                        else if (peer) "Only you see this change. Clear to restore the original name."
+                        else "Shared when you pair. Reusing a name can make you recognizable.")
+                }
+            },
+            confirmButton = { TextButton(enabled = canOperate && valid, onClick = {
+                if (model.saveName(state.actions, peer, value)) editingPeer = null
+            }) { Text("Save") } },
+            dismissButton = { TextButton(onClick = { editingPeer = null }) { Text("Cancel") } })
     }
     confirmDelete?.let { ticket -> AlertDialog(onDismissRequest = { confirmDelete = null }, title = { Text("Retire this relationship?") },
         text = { Text("Stops this phone's sessions and commits a tombstone. Pads cannot be recovered. This does not remotely revoke a stolen key or guarantee erasure from flash/snapshots.") },

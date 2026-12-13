@@ -15,6 +15,23 @@ internal class ClientRepository private constructor(
 ) : AutoCloseable {
     private var failed = false
 
+    // Separate installation profile. Never replace a relationship or its catalog
+    // to recover an unavailable profile. No names in file paths or key aliases.
+    internal fun profile(context: Context, replacement: String? = null): String =
+        profile(ProtectedStateStore.open(context, "client-profile-v1", "phemeral.storage.client.profile.v1"), replacement)
+
+    internal fun profile(file: DurableStateFile, replacement: String? = null): String = file.use {
+        check(!failed)
+        val previous = it.load()
+        if (!it.newlyCreated) check(previous.size in 1..49 && previous.first() == 1.toByte())
+        val name = replacement ?: if (it.newlyCreated) "" else previous.decodeToString(1, throwOnInvalidSequence = true)
+        require(validLabel(name) && name == name.trim())
+        if (it.newlyCreated || replacement != null) {
+            it.commit(MessageDigest.getInstance("SHA-256").digest(previous), byteArrayOf(1) + name.encodeToByteArray())
+        }
+        name
+    }
+
     /** Caller must first verify the old native client's durable phase is deleted and destroy it. */
     fun <T : AutoCloseable> createAfterDeletion(initialize: (DurableStateFile) -> T): T {
         check(!failed) { "Storage unavailable" }

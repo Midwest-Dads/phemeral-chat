@@ -53,6 +53,8 @@ pub trait SecureStorage: Send + Sync {
 #[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 #[serde(deny_unknown_fields)]
 struct Offer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
     id: [u8; 16],
     generation: u64,
     nonce: [u8; 32],
@@ -74,9 +76,37 @@ fn material_size(counts: [u16; 2]) -> Result<usize> {
 fn rnd<const N: usize>() -> Result<[u8; N]> {
     random().map_err(|_| Error::Random)
 }
+// None is PHO1. Some("") is an unnamed PHO2 participant, who can still
+// receive a name. The packet length bounds the suffix before the fixed tags.
+fn valid_name(name: &str) -> bool {
+    name.len() <= 48 && name.trim() == name && !name.chars().any(|c| {
+        c.is_control() || matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    })
+}
+fn optical_header(named: bool, kind: u8) -> [u8; 5] {
+    [b'P', b'H', b'O', if named { b'2' } else { b'1' }, kind]
+}
+fn parse_name(version: u8, bytes: &[u8]) -> Result<Option<String>> {
+    match version {
+        b'1' if bytes.is_empty() => Ok(None),
+        b'2' => {
+            let name = std::str::from_utf8(bytes).map_err(|_| Error::Rejected)?;
+            if !valid_name(name) {
+                return Err(Error::Rejected);
+            }
+            Ok(Some(name.to_owned()))
+        }
+        _ => Err(Error::Rejected),
+    }
+}
 impl Offer {
+    fn valid_name(&self) -> bool {
+        self.name
+            .as_deref()
+            .is_none_or(|n| self.generation == 1 && valid_name(n))
+    }
     fn unsigned(&self) -> Vec<u8> {
-        let mut b = b"PHO1\x00".to_vec();
+        let mut b = optical_header(self.name.is_some(), 0).to_vec();
         b.extend(self.id);
         b.extend(self.generation.to_be_bytes());
         b.extend(self.nonce);
@@ -87,6 +117,9 @@ impl Offer {
         b.extend(self.alice_peer);
         b.extend(self.previous);
         b.extend(&self.material);
+        if let Some(name) = &self.name {
+            b.extend(name.as_bytes());
+        }
         b
     }
     fn encode(&self) -> Vec<u8> {
@@ -95,14 +128,15 @@ impl Offer {
         b
     }
     fn parse(b: &[u8]) -> Result<Self> {
-        if b.len() < 225 || &b[..5] != b"PHO1\x00" {
+        if b.len() < 225 || &b[..3] != b"PHO" || b[4] != 0 {
             return Err(Error::Rejected);
         }
         let counts = [
             u16::from_be_bytes(b[61..63].try_into().unwrap()),
             u16::from_be_bytes(b[63..65].try_into().unwrap()),
         ];
-        if b.len() != 225 + material_size(counts)? {
+        let end = 193 + material_size(counts)?;
+        if b.len() < end + 32 {
             return Err(Error::Rejected);
         }
         let o = Self {
@@ -114,7 +148,8 @@ impl Offer {
             alice_relay: b[97..129].try_into().unwrap(),
             alice_peer: b[129..161].try_into().unwrap(),
             previous: b[161..193].try_into().unwrap(),
-            material: b[193..b.len() - 32].to_vec(),
+            material: b[193..end].to_vec(),
+            name: parse_name(b[3], &b[end..b.len() - 32])?,
             auth: b[b.len() - 32..].try_into().unwrap(),
         };
         if !o.valid_fields() {
@@ -123,7 +158,8 @@ impl Offer {
         Ok(o)
     }
     fn valid_fields(&self) -> bool {
-        self.id != [0; 16]
+        self.valid_name()
+            && self.id != [0; 16]
             && self.nonce != [0; 32]
             && self.control != [0; 32]
             && material_size(self.counts) == Ok(self.material.len())
@@ -157,6 +193,8 @@ fn domain(prefix: &[u8], bytes: &[u8]) -> Vec<u8> {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reply {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
     offer_hash: [u8; 32],
     challenge: [u8; 32],
     bob_relay: [u8; 32],
@@ -165,12 +203,18 @@ struct Reply {
     auth: [u8; 32],
 }
 impl Reply {
+    fn valid_name(&self, o: &Offer) -> bool {
+        self.name.is_some() == o.name.is_some() && self.name.as_deref().is_none_or(valid_name)
+    }
     fn unsigned(&self) -> Vec<u8> {
-        let mut b = b"PHO1\x01".to_vec();
+        let mut b = optical_header(self.name.is_some(), 1).to_vec();
         b.extend(self.offer_hash);
         b.extend(self.challenge);
         b.extend(self.bob_relay);
         b.extend(self.bob_peer);
+        if let Some(name) = &self.name {
+            b.extend(name.as_bytes());
+        }
         b
     }
     fn encode(&self) -> Vec<u8> {
@@ -180,7 +224,7 @@ impl Reply {
         b
     }
     fn parse(b: &[u8]) -> Result<Self> {
-        if b.len() != 197 || &b[..5] != b"PHO1\x01" {
+        if b.len() < 197 || &b[..3] != b"PHO" || b[4] != 1 {
             return Err(Error::Rejected);
         }
         Ok(Self {
@@ -188,8 +232,9 @@ impl Reply {
             challenge: b[37..69].try_into().unwrap(),
             bob_relay: b[69..101].try_into().unwrap(),
             bob_peer: b[101..133].try_into().unwrap(),
-            continuity: b[133..165].try_into().unwrap(),
-            auth: b[165..197].try_into().unwrap(),
+            name: parse_name(b[3], &b[133..b.len() - 64])?,
+            continuity: b[b.len() - 64..b.len() - 32].try_into().unwrap(),
+            auth: b[b.len() - 32..].try_into().unwrap(),
         })
     }
     fn transcript(&self, o: &Offer) -> Vec<u8> {
@@ -205,7 +250,8 @@ impl Reply {
     }
     fn valid(&self, o: &Offer, previous: Option<&Epoch>) -> bool {
         let keys = [o.alice_relay, o.alice_peer, self.bob_relay, self.bob_peer];
-        self.challenge != [0; 32]
+        self.valid_name(o)
+            && self.challenge != [0; 32]
             && self.offer_hash == hash(&o.encode())
             && keys.iter().all(valid_public)
             && (0..4).all(|i| (0..i).all(|j| keys[i] != keys[j]))
@@ -224,7 +270,7 @@ impl Reply {
     }
     fn verify_final(&self, o: &Offer, packet: &[u8]) -> bool {
         if packet.len() != 101
-            || &packet[..5] != b"PHO1\x02"
+            || packet[..5] != optical_header(self.name.is_some(), 2)
             || packet[5..37] != hash(&o.encode())
             || packet[37..69] != hash(&self.encode())
         {
@@ -236,7 +282,7 @@ impl Reply {
         crypto::verified(&o.control, &transcript, &packet[69..])
     }
     fn final_packet(&self, o: &Offer) -> Vec<u8> {
-        let mut b = b"PHO1\x02".to_vec();
+        let mut b = optical_header(self.name.is_some(), 2).to_vec();
         b.extend(hash(&o.encode()));
         b.extend(hash(&self.encode()));
         let mut transcript = domain(b"Phemeral/optical-final/v1\0", &o.encode());
@@ -304,6 +350,8 @@ struct Pending {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct State {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    nickname: String,
     format: u8,
     revision: u64,
     deleted: bool,
@@ -316,6 +364,7 @@ struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            nickname: String::new(),
             format: 1,
             revision: 0,
             deleted: false,
@@ -329,6 +378,9 @@ impl Default for State {
 }
 impl State {
     fn valid(&self) -> bool {
+        if !valid_name(&self.nickname) || (self.epochs.is_empty() && !self.nickname.is_empty()) {
+            return false;
+        }
         if self.format != 1 || self.epochs.len() > 32 || self.role.is_some_and(|r| r > 1) {
             return false;
         }
@@ -363,6 +415,8 @@ impl State {
                 }
             };
             if !chain
+                || !o.valid_name()
+                || !e.reply.valid_name(o)
                 || o.id == [0; 16]
                 || o.nonce == [0; 32]
                 || material_size(o.counts) != Ok(o.material.len())
@@ -372,7 +426,7 @@ impl State {
                 || e.next > o.counts[role]
                 || e.seen.len() != usize::from(o.counts[1 - role])
                 || e.final_packet.len() != 101
-                || &e.final_packet[..5] != b"PHO1\x02"
+                || e.final_packet[..5] != optical_header(e.reply.name.is_some(), 2)
                 || e.final_packet[5..37] != e.offer_hash
                 || e.final_packet[37..69] != hash(&e.reply.encode())
                 || (position + 1 == self.epochs.len()) != (o.control != [0; 32])
@@ -453,6 +507,7 @@ impl State {
     }
 }
 pub struct MobileStatus {
+    pub peer_name: String,
     pub phase: String,
     pub role: u8,
     pub remaining: u64,
@@ -472,6 +527,7 @@ pub struct SessionMaterial {
     pub commitment: [u8; 32],
 }
 pub struct MobileConversation {
+    username: Option<String>,
     _authority: Arc<Authority>,
     store: Arc<dyn SecureStorage>,
     state: State,
@@ -489,6 +545,7 @@ impl MobileConversation {
         let bytes = serde_json::to_vec(&state).map_err(|_| Error::Storage)?;
         store.commit(hash(&[]), &bytes)?;
         Ok(Self {
+            username: None,
             _authority: authority,
             store,
             state,
@@ -508,6 +565,7 @@ impl MobileConversation {
             return Err(Error::Storage);
         }
         Ok(Self {
+            username: None,
             _authority: authority,
             store,
             state,
@@ -582,15 +640,56 @@ impl MobileConversation {
             .iter()
             .map(|e| u64::from(e.offer.counts[role as usize] - e.next))
             .sum();
+        let peer_name = if self.state.nickname.is_empty() {
+            self.state
+                .epochs
+                .first()
+                .and_then(|e| {
+                    if role == 0 {
+                        e.reply.name.clone()
+                    } else {
+                        e.offer.name.clone()
+                    }
+                })
+                .unwrap_or_default()
+        } else {
+            self.state.nickname.clone()
+        };
         Ok(MobileStatus {
+            peer_name,
             phase: phase.into(),
             role,
             remaining,
             needs_peer_confirmation: self.state.awaiting_peer,
         })
     }
+    /// Only used when creating a fresh offer or reply. Never edits a pending packet.
+    pub fn set_username(&mut self, name: String) -> Result<()> {
+        if !valid_name(&name) {
+            return Err(Error::Invalid);
+        }
+        self.username = Some(name);
+        Ok(())
+    }
+    pub fn rename_peer(&mut self, name: String) -> Result<()> {
+        if !valid_name(&name) {
+            return Err(Error::Invalid);
+        }
+        self.transact(|s| {
+            if s.epochs.is_empty() || s.pending.is_some() {
+                return Err(Error::NotPaired);
+            }
+            s.nickname = name;
+            Ok(())
+        })
+    }
     pub fn begin_pairing(&mut self, alice: u16, bob: u16) -> Result<Vec<Vec<u8>>> {
         let size = material_size([alice, bob])?;
+        let name = if self.state.epochs.is_empty() {
+            self.username.clone()
+        } else {
+            None
+        };
         self.transact(|s| {
             if s.deleted || s.pending.is_some() || s.role == Some(1) || s.awaiting_peer {
                 return Err(Error::Pending);
@@ -602,6 +701,7 @@ impl MobileConversation {
             let mut material = vec![0; size];
             getrandom::fill(&mut material).map_err(|_| Error::Random)?;
             let mut o = Offer {
+                name,
                 id: rnd()?,
                 generation: 1,
                 nonce: rnd()?,
@@ -666,9 +766,13 @@ impl MobileConversation {
                 complete: false,
             }),
             Scan::Complete(bytes) => {
-                if bytes.len() < 5 || &bytes[..4] != b"PHO1" {
+                if bytes.len() < 5 || &bytes[..3] != b"PHO" {
                     return Err(Error::Rejected);
                 }
+                if !matches!(bytes[3], b'1' | b'2') {
+                    return Err(Error::UnsupportedOpticalVersion);
+                }
+                let username = self.username.clone().unwrap_or_default();
                 let complete = self.transact(|s| match bytes[4] {
                     0 => {
                         if s.role == Some(0) || s.epochs.len() >= 32 {
@@ -689,6 +793,7 @@ impl MobileConversation {
                         }
                         let keys = LocalKeys::generate().map_err(|_| Error::Random)?;
                         let mut reply = Reply {
+                            name: offer.name.as_ref().map(|_| username),
                             offer_hash: hash(&bytes),
                             challenge: rnd()?,
                             bob_relay: keys.relay_public(),
@@ -896,6 +1001,101 @@ mod tests {
                 return Err(Error::Storage);
             }
             Ok(())
+        }
+    }
+    #[test]
+    fn names_are_confirmed_once_and_nicknames_stay_local() {
+        let sa = Arc::new(Memory::default());
+        let sb = Arc::new(Memory::default());
+        let mut a = MobileConversation::create(sa.clone()).unwrap();
+        let mut b = MobileConversation::create(sb.clone()).unwrap();
+        a.set_username("andrew".into()).unwrap();
+        b.set_username("sam".into()).unwrap();
+        let frames = a.begin_pairing(2, 1).unwrap();
+        drop(a);
+        let mut a = MobileConversation::resume(sa).unwrap();
+        a.set_username("future".into()).unwrap();
+        assert_eq!(a.pairing_frames().unwrap(), frames);
+        let reply = scan_all(&mut b, frames.clone()).frames;
+        assert!(b.status().unwrap().peer_name.is_empty());
+        assert!(b.rename_peer("early".into()).is_err());
+        drop(b);
+        let mut b = MobileConversation::resume(sb.clone()).unwrap();
+        b.set_username("future".into()).unwrap();
+        assert_eq!(scan_all(&mut b, frames).frames, reply);
+        let mut altered = b.state.pending.as_ref().unwrap().reply.clone().unwrap();
+        altered.name = Some("eve".into());
+        let forged = optical::split(&altered.encode()).unwrap();
+        assert!(forged.into_iter().any(|f| a.scan(&f).is_err()));
+        assert!(a.status().unwrap().peer_name.is_empty());
+        let proof = scan_all(&mut a, reply).frames;
+        assert_eq!(a.status().unwrap().peer_name, "sam");
+        scan_all(&mut b, proof.clone());
+        assert_eq!(b.status().unwrap().peer_name, "andrew");
+        let commitment = b.session_material().unwrap().commitment;
+        b.rename_peer("Andy 🦊".into()).unwrap();
+        scan_all(&mut b, proof);
+        drop(b);
+        let mut b = MobileConversation::resume(sb).unwrap();
+        assert_eq!(b.status().unwrap().peer_name, "Andy 🦊");
+        assert_eq!(b.session_material().unwrap().commitment, commitment);
+        assert_eq!(a.status().unwrap().remaining, 2);
+        assert_eq!(b.status().unwrap().remaining, 1);
+        a.mark_peer_confirmed().unwrap();
+        b.mark_peer_confirmed().unwrap();
+        transfer(&mut a, &mut b);
+        assert_eq!(a.status().unwrap().peer_name, "sam");
+        assert_eq!(b.status().unwrap().peer_name, "Andy 🦊");
+        b.rename_peer(String::new()).unwrap();
+        assert_eq!(b.status().unwrap().peer_name, "andrew");
+        b.rename_peer("Dad".into()).unwrap();
+        b.delete().unwrap();
+        assert!(b.status().unwrap().peer_name.is_empty());
+        assert!(b.state.nickname.is_empty());
+    }
+    #[test]
+    fn bounded_names_and_maximum_optical_payload() {
+        for invalid in ["a\nb", "a\u{202e}", "\0", "a\u{2028}b", &"x".repeat(49)] {
+            assert!(parse_name(b'2', invalid.as_bytes()).is_err());
+        }
+        assert!(parse_name(b'2', &[0xff]).is_err());
+        assert!(parse_name(b'1', b"extra").is_err());
+        let mut a = MobileConversation::create(Arc::new(Memory::default())).unwrap();
+        let mut b = MobileConversation::create(Arc::new(Memory::default())).unwrap();
+        let name = "🦊".repeat(12);
+        a.set_username(name.clone()).unwrap();
+        b.set_username(name.clone()).unwrap();
+        let offer = a.begin_pairing(200, 200).unwrap();
+        let reply = scan_all(&mut b, offer).frames;
+        let proof = scan_all(&mut a, reply).frames;
+        scan_all(&mut b, proof);
+        assert_eq!(a.status().unwrap().peer_name, name);
+        assert_eq!(b.status().unwrap().peer_name, name);
+    }
+    #[test]
+    fn legacy_pending_and_blank_named_offers() {
+        for legacy in [true, false] {
+            let store = Arc::new(Memory::default());
+            let mut a = MobileConversation::create(store.clone()).unwrap();
+            let mut b = MobileConversation::create(Arc::new(Memory::default())).unwrap();
+            if !legacy {
+                a.set_username(String::new()).unwrap();
+            }
+            b.set_username("sam".into()).unwrap();
+            let frames = a.begin_pairing(1, 1).unwrap();
+            drop(a);
+            let mut a = MobileConversation::resume(store).unwrap();
+            a.set_username("new name".into()).unwrap();
+            let reply = scan_all(&mut b, frames).frames;
+            let proof = scan_all(&mut a, reply).frames;
+            scan_all(&mut b, proof);
+            assert_eq!(
+                a.status().unwrap().peer_name,
+                if legacy { "" } else { "sam" }
+            );
+            assert!(b.status().unwrap().peer_name.is_empty());
+            b.rename_peer("friend".into()).unwrap();
+            assert_eq!(b.status().unwrap().peer_name, "friend");
         }
     }
     fn pair() -> (
@@ -1158,6 +1358,7 @@ mod review_regressions {
         let offer = a.state.pending.as_ref().unwrap().offer.clone();
         let attacker = LocalKeys::generate().unwrap();
         let mut fake = Reply {
+            name: None,
             offer_hash: hash(&offer.encode()),
             challenge: rnd().unwrap(),
             bob_relay: attacker.relay_public(),
