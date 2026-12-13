@@ -47,6 +47,27 @@ Successful socket writes are not positive delivery acknowledgments. Uncertain de
 
 ## Private optical exchange and persistence
 
+Android initiates **PHO2** for new relationships, including when the local username
+is blank. PHO2 uses PHO1's packet layout with the four-byte magic replaced by PHO2
+on all three packets. The offer adds 0–48 UTF-8 bytes between the counted pad material
+and the final 32-byte tag; the reply adds 0–48 bytes between the peer public key and
+the trailing 64 bytes of continuity and authentication tags. No length prefix: the
+bounded reassembled packet size minus the known fields determines the exact length.
+The maximum offer is 64,273 bytes (400 slots), below the 65,536-byte scanner limit.
+Reject invalid UTF-8, surrounding whitespace, controls, line separators and bidi
+formatting controls. The reply and final proofs cover the complete versioned packets,
+including both names. No new round trip, slot consumption or relay metadata.
+
+A pending packet retains its exact original name, even across restarts. Display only
+a locally committed first epoch's peer name (empty means Peer), overridden by a local
+nickname in that relationship's encrypted state. The nickname never enters a transcript.
+Retirement clears it. The installation username lives in a separate encrypted Android
+profile and survives retirement. Keep names out of logs; they are unverified and can
+link separate relationships. Existing PHO1 snapshots and pending packets remain readable;
+a PHO1 offer still receives a nameless PHO1 reply. Replenishment always uses PHO1,
+including after PHO2. Use upgraded clients on both sides for new named exchanges;
+older clients cannot read PHO2. Unknown versions are rejected without resetting state.
+
 PHO1 is a separate versioned, bounded binary exchange carried by the existing bounded optical splitter/scanner. Each packet has an explicit offer/reply/final type. The offer contains actual independently OS-random pad bytes and a fresh control key; it includes Alice's relay and peer public keys. Bob generates his private keys locally, then replies with public keys and a fresh challenge. HMAC-SHA256 with the new control key authenticates domain-separated reply/final transcripts covering the entire offer and Bob's public keys/challenge. This confirms the privately observed exchange, not a public-channel identity. Initial trust is physical, not a self-signed certificate or a relay statement.
 
 Topups carry the next consecutive generation and previous-control-key authentication of the full new offer. Bob's reply additionally carries previous-control-key authentication under a separate transition domain, binding the previous manifest, full new offer, Bob's replacement public keys and challenge. Knowledge of the new optical offer alone cannot authenticate a replenishment reply. Both identities and route nonce rotate. Wrong relationship/generation, duplicate topups and conflicting pending exchanges fail closed. A completed reply/final may be redisplayed idempotently without adding capacity. Existing committed generations remain available for accounting and decryption.

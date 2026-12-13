@@ -40,8 +40,6 @@ cd clients/android
 ./gradlew --no-daemon --max-workers=2 \
   -PrelayEndpoint=wss://relay-test.invalid/v0/ws -PrelayMode=test \
   lintRelease testReleaseUnitTest assembleRelease
-# Disposable installable review APK: no endpoint, no production signing credentials.
-./gradlew --no-daemon --max-workers=2 -PrelayEndpoint= -PrelayMode=test assembleDebug
 ```
 
 `build-native.sh` generates bindings and the arm64 native library into ignored build folders.
@@ -49,12 +47,9 @@ Release assembly requires explicit canonical WSS endpoint and mode. Test mode re
 production domain and subdomains; debug tasks reject production mode. Development must use
 an independently authorized isolated test relay, never production services.
 
-The private `android-debug-review` CI artifact uses a disposable runner debug key, **not** the
-permanent Phemeral certificate. It has the same app ID, no Dev flavor or persistent development
-key. It is **not update-compatible with the released app**. Use a fresh isolated test device;
-do not uninstall or clear a real relationship just to install this artifact. Only a separately
-approved production-key candidate can qualify update preservation. No release dispatch is part
-of implementing this branch.
+CI verifies the unsigned release variant and uploads reports only. Do not build or
+share debug APKs. Only a separately approved release candidate signed with the permanent
+certificate can qualify update preservation. Never clear a real relationship for testing.
 
 ## Persistence and callback boundaries
 
@@ -94,7 +89,7 @@ Follow [the acceptance matrix](../../docs/production-acceptance.md) and
 7. Obtain independent professional protocol, persistence and platform review and resolve blockers.
 
 No physical two-phone, real-camera, real-device update or independent security acceptance is
-implied by compilation, unit tests, a cloud smoke test or an installable debug artifact. iOS has
+implied by compilation, unit tests, a cloud smoke test or an unsigned APK inspection. iOS has
 not been tested by this Android work.
 
 ## Dependency discipline

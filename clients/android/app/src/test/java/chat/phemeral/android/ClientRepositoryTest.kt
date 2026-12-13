@@ -76,4 +76,23 @@ class ClientRepositoryTest {
         assertThrows(IllegalStateException::class.java) { repository(false) }
         assertFalse(File(path).exists())
     }
+    @Test fun installationProfileIsIndependentOfRelationshipAndPersists() {
+        repository(true).use { repo ->
+            repo.active.put("deleted")
+            assertEquals("", repo.profile(store("profile", true)))
+            assertEquals("Andrew 🦊", repo.profile(store("profile", false), "Andrew 🦊"))
+            repo.createAfterDeletion { next -> next.put("unpaired"); Handle() }.close()
+        }
+        repository(false).use { repo ->
+            assertEquals("Andrew 🦊", repo.profile(store("profile", false)))
+            assertEquals("unpaired", String(repo.active.load()))
+            assertEquals("", repo.profile(store("profile", false), ""))
+        }
+    }
+    @Test fun labelsAreBoundedSingleLineUnicode() {
+        assertTrue(validLabel(""))
+        assertTrue(validLabel("🦊".repeat(12)))
+        assertTrue(validLabel("李 👩‍💻"))
+        for (value in listOf("🦊".repeat(13), "a\nb", "a\u202eb", "\u0000", "\uD800")) assertFalse(validLabel(value))
+    }
 }

@@ -15,6 +15,7 @@ pub enum MobileError {
     Unavailable,
     Busy,
     Stale,
+    UnsupportedOpticalVersion,
 }
 impl std::fmt::Display for MobileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -23,6 +24,7 @@ impl std::fmt::Display for MobileError {
             Self::Invalid => "Operation rejected",
             Self::Unavailable => "Session unavailable",
             Self::Busy => "Operation busy; serialize callbacks",
+            Self::UnsupportedOpticalVersion => "Unsupported optical version",
             Self::Stale => "Stale callback ignored",
         })
     }
@@ -32,6 +34,8 @@ impl From<phemeral_core::Error> for MobileError {
     fn from(e: phemeral_core::Error) -> Self {
         if e == phemeral_core::Error::Storage {
             Self::Storage
+        } else if e == phemeral_core::Error::UnsupportedOpticalVersion {
+            Self::UnsupportedOpticalVersion
         } else {
             Self::Invalid
         }
@@ -65,6 +69,7 @@ impl SecureStorage for Storage {
 }
 #[derive(uniffi::Record)]
 pub struct MobileStatus {
+    pub peer_name: String,
     pub phase: String,
     pub role: u8,
     pub remaining: u64,
@@ -158,6 +163,7 @@ impl MobileClient {
         let i = self.lock()?;
         let s = i.conversation.status()?;
         Ok(MobileStatus {
+            peer_name: s.peer_name,
             phase: s.phase,
             role: s.role,
             remaining: s.remaining,
@@ -169,6 +175,12 @@ impl MobileClient {
             network_generation: i.generation,
             needs_peer_confirmation: s.needs_peer_confirmation,
         })
+    }
+    pub fn set_username(&self, name: String) -> Result<()> {
+        Ok(self.lock()?.conversation.set_username(name)?)
+    }
+    pub fn rename_peer(&self, name: String) -> Result<()> {
+        Ok(self.lock()?.conversation.rename_peer(name)?)
     }
     pub fn begin_pairing(&self, alice: u16, bob: u16) -> Result<Vec<Vec<u8>>> {
         let mut i = self.lock()?;
@@ -450,10 +462,20 @@ mod tests {
     fn pair() -> (Arc<MobileClient>, Arc<MobileClient>) {
         let a = MobileClient::create(Arc::new(Memory::default())).unwrap();
         let b = MobileClient::create(Arc::new(Memory::default())).unwrap();
+        a.set_username("andrew".into()).unwrap();
+        b.set_username("sam".into()).unwrap();
         let reply = scan(&b, a.begin_pairing(2, 1).unwrap());
         let final_proof = scan(&a, reply);
         scan(&b, final_proof);
         (a, b)
+    }
+    #[test]
+    fn confirmed_names_and_local_rename_cross_mobile_bindings() {
+        let (a, b) = pair();
+        assert_eq!(b.status().unwrap().peer_name, "andrew");
+        b.rename_peer("Andy".into()).unwrap();
+        assert_eq!(b.status().unwrap().peer_name, "Andy");
+        assert_eq!(a.status().unwrap().peer_name, "sam");
     }
     #[test]
     fn late_handshake_fails_without_polling_and_stale_camera_does_not_close_new_network() {

@@ -28,6 +28,9 @@ internal class ScanTicket(epoch: Long, owner: NativeClientHandle) : LifetimeTick
 }
 internal data class ChatLine(val text: String, val outgoing: Boolean)
 internal data class ClientUiState(
+    val username: String = "",
+    val peerName: String = "Peer",
+    val profileUnavailable: Boolean = false,
     val initialized: Boolean = false,
     val fatal: Boolean = false,
     val phase: String = "opening",
@@ -67,6 +70,7 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
     private val actionEpoch = AtomicLong(0)
     private var actionTicket: ActionTicket? = null
     private var nativeGeneration: Pair<NativeClientHandle, ULong>? = null
+    private var username = ""
     private var wantConnection = false
     private var retryAt = 0L
     private var failures = 0
@@ -81,6 +85,7 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
         data class User(val ticket: ActionTicket, val operation: Command) : Command
         data object Wake : Command
         data object Tick : Command
+        class Name(val peer: Boolean, val value: String) : Command
         data class Begin(val alice: Int, val bob: Int) : Command
         data class Scan(val ticket: ScanTicket, val generation: ULong, val bytes: ByteArray) : Command
         data class ScanStart(val ticket: ScanTicket) : Command
@@ -101,6 +106,7 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 repository = ClientRepository.open(getApplication())
                 handle = NativeClientHandle.open(checkNotNull(repository).active)
+                loadProfile()
                 refresh()
                 for (command in commands) {
                     if (!alive.get()) break
@@ -108,6 +114,7 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
                         if (active.get()?.live?.get() != true) invalidateNative()
                         if (!mutableState.value.fatal) execute(command)
                     } catch (_: MobileException.Storage) { fatalStorage() }
+                    catch (_: MobileException.UnsupportedOpticalVersion) { refresh("Unsupported pairing version. Use matching builds on both phones. Saved state was kept.") }
                     catch (_: MobileException.Stale) { /* Old callback only: never close the current client/socket. */ }
                     catch (_: MobileException.Busy) { mutableState.update { it.copy(busy = false, notice = "Operation busy. No automatic message retry was scheduled.") } }
                     catch (_: MobileException) { rejected(command) }
@@ -137,13 +144,26 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
         if (!value) {
             scanEpoch.incrementAndGet()
             actionEpoch.incrementAndGet()
-            mutableState.update { it.copy(foreground = false, peerReady = false, connection = "Offline",
+            mutableState.update { it.copy(username = "", peerName = "Peer", foreground = false, peerReady = false, connection = "Offline",
                 scanner = false, scanTicket = null, actions = null, frames = emptyList(), messages = emptyList(), privacyEpoch = it.privacyEpoch + 1) }
         } else mutableState.update { it.copy(foreground = true) }
         commands.trySend(Command.Wake)
     }
     private fun valid(ticket: ActionTicket): Boolean = alive.get() && ticket.matches(actionEpoch.get(), handle, foreground.get())
     private fun user(ticket: ActionTicket?, command: Command): Boolean = ticket != null && valid(ticket) && submit(Command.User(ticket, command))
+    private fun loadProfile(replacement: String? = null): Boolean {
+        try {
+            username = checkNotNull(repository).profile(getApplication<Application>(), replacement)
+        } catch (_: Exception) {
+            mutableState.update { it.copy(profileUnavailable = true) }
+            return false
+        }
+        checkNotNull(handle).setUsername(username)
+        mutableState.update { it.copy(profileUnavailable = false) }
+        return true
+    }
+    internal fun saveName(ticket: ActionTicket?, peer: Boolean, value: String) =
+        validLabel(value) && user(ticket, Command.Name(peer, value.trim()))
     internal fun begin(ticket: ActionTicket?, alice: Int, bob: Int) = user(ticket, Command.Begin(alice, bob))
     internal fun scan(ticket: ScanTicket, bytes: ByteArray) {
         val generation = ticket.nativeGeneration.get()
@@ -241,6 +261,14 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 refresh(if (queued) "Delivery unconfirmed. Never automatically retried." else "Delivery unconfirmed; the reserved slot is spent.")
             }
+            is Command.Name -> {
+                if (command.peer) {
+                    checkNotNull(handle).renamePeer(command.value)
+                    refresh("Name updated on this phone only.")
+                } else if (!mutableState.value.scanner && loadProfile(command.value)) {
+                    refresh("Username saved for future pairings.")
+                } else refresh("Username not updated. Check your saved name before pairing.")
+            }
             is Command.Begin -> if (foreground.get()) {
                 require(command.alice in 1..399 && command.bob in 1..399 && command.alice + command.bob <= 400)
                 stopForPairing()
@@ -279,6 +307,7 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
                 check(client().status().phase == "deleted") { "Deletion must be durable first" }
                 stopForPairing(); handle?.close(); handle = null
                 handle = checkNotNull(repository).createAfterDeletion { NativeClientHandle.open(it) }
+                checkNotNull(handle).setUsername(username)
                 mutableState.update { it.copy(frames = emptyList(), messages = emptyList(), privacyEpoch = it.privacyEpoch + 1) }
                 refresh("New empty relationship store created explicitly. Pair privately to continue.")
             }
@@ -302,7 +331,9 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
         mutableState.update {
             val connection = active.get()
             val ready = foreground.get() && connection?.live?.get() == true && connection.generation.get() == status.networkGeneration && status.peerReady
-            it.copy(initialized = true, phase = status.phase, role = status.role.toInt(), remaining = status.remaining,
+            it.copy(initialized = true, phase = status.phase,
+                username = if (foreground.get()) username else "",
+                peerName = if (foreground.get()) status.peerName.ifBlank { "Peer" } else "Peer", role = status.role.toInt(), remaining = status.remaining,
                 actions = if (foreground.get()) actionTicket else null,
                 needsPeerConfirmation = status.needsPeerConfirmation,
                 foreground = foreground.get(), peerReady = ready, busy = false,
@@ -392,7 +423,7 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
         actionEpoch.incrementAndGet()
         wantConnection = false
         stopCurrentSocket()
-        mutableState.update { it.copy(initialized = false, fatal = true, busy = false, peerReady = false, scanner = false, scanTicket = null, actions = null,
+        mutableState.update { it.copy(username = "", peerName = "Peer", initialized = false, fatal = true, busy = false, peerReady = false, scanner = false, scanTicket = null, actions = null,
             frames = emptyList(), messages = emptyList(), phase = "failed", connection = "Disabled",
             notice = "Protected state or native client unavailable. No reset was performed. Close and reopen the app; do not clear data to recover pads.", privacyEpoch = it.privacyEpoch + 1) }
     }

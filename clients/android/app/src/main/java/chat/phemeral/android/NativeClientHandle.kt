@@ -9,6 +9,8 @@ internal class NativeClientHandle private constructor(
     val client: MobileClient,
     private val storage: MobileStorage,
 ) : AutoCloseable {
+    fun setUsername(value: String) = client.setUsername(value)
+    fun renamePeer(value: String) = client.renamePeer(value)
     override fun close() = client.close()
 
     companion object {

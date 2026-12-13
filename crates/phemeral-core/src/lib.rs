@@ -18,6 +18,7 @@ pub enum Error {
     NotPaired,
     Exhausted,
     Rejected,
+    UnsupportedOpticalVersion,
     Random,
     Pending,
     Limit,

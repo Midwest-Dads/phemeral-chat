@@ -5,6 +5,16 @@ Two people exchange finite encryption material in person, then spend it on one-t
 usernames or automatic encryption fallback. Independent physical-phone acceptance and professional
 security review are still release gates.
 
+## Android names
+
+Before scanning or showing an offer, use **Edit** beside **My username**. Save a name
+or leave it blank. Use matching upgraded builds: the two phones exchange optional
+names privately in the initial QR flow, not through a directory or the relay.
+After local confirmation, tap the chat title to rename the person on this phone.
+Clear the nickname to restore their original name (or **Peer**). Names aren't verified,
+needn't be unique and may identify you across pairings. Editing your own name affects
+future pairings only. Existing relationships keep working without re-pairing.
+
 ## Production application candidate
 
 This branch implements the Android-first application contract separately from deployment:
