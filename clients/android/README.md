@@ -16,10 +16,10 @@ adds a real-client **review candidate**, not a security-qualified release. No se
   upload or microphone feature. A private exchange is essential: recording QR frames can expose
   the actual pad. Android screen-capture protection cannot stop an external camera.
 - WSS transports Rust packets only. No configured test endpoint means **networking disabled**.
-  Sending requires fresh authenticated peer readiness, not relay presence. Local confirmation,
+  Live-only pairs require fresh authenticated peer readiness, not relay presence. Local confirmation,
   peer confirmation, connectivity and delivery are separate facts.
 - A send consumes capacity durably before ciphertext is returned. Every attempted send is labelled
-  **delivery unconfirmed**. No automatic message resend, offline message queue or spent-slot refund.
+  **delivery unconfirmed** until mailbox acceptance (if enabled). No automatic resend or spent-slot refund.
 - At most 100 displayed messages in memory. Activity `onStop` clears displayed history/draft/QRs,
   invalidates callback tickets and closes transport. No saved-state/plaintext history or payload logs.
   This is not a guarantee that all JVM/native/IME memory is scrubbed.
@@ -60,8 +60,18 @@ Details manages one chat; retirement is local and irreversible, not remote revoc
 listed chats includes incomplete and unavailable entries to bound resources. No group messaging.
 
 Existing single-store installations (including 0.0.4) upgrade in place on first successful open.
-Older clients cannot read the new catalog. Do not downgrade, uninstall or clear data. History, unread
-markers and drafts are volatile; pairing and slot consumption remain durable.
+Older clients cannot read the new catalog. Do not downgrade, uninstall or clear data. Displayed history and drafts are volatile; pairing and slot consumption remain durable.
+
+## Demo 2 · test relay only
+
+New test-mode offers select [PHO3](../../docs/production-protocol.md). Use matching builds and a
+single isolated SQLite-enabled test relay. Complete the first live handshake on both phones. The
+app checks enabled mailboxes in the foreground and on opening a chat. Pull down above the oldest
+message to check again. Explicit Disconnect pauses checks until Connect. No background socket or
+notification. **Queued** means accepted by the relay, not read or delivered. Mail expires after
+24 hours. Up to 100 unread messages per chat survive in encrypted storage until displayed; viewing
+removes them from durable unread storage, not from the current screen. This is not chat history.
+Before replenishing, check both phones to drain the relay, then finish the exchange promptly.
 
 ## Persistence and callback boundaries
 

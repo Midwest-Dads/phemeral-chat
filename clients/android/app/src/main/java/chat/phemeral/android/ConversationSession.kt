@@ -25,7 +25,10 @@ internal class ScanTicket(epoch: Long, owner: NativeClientHandle) : LifetimeTick
     val started = AtomicBoolean(false)
     val nativeGeneration = AtomicReference<ULong?>(null)
 }
-internal data class ChatLine(val text: String, val outgoing: Boolean)
+internal data class ChatLine(val text: String, val outgoing: Boolean, val queued: Boolean = false,
+    val mailId: ByteArray? = null, val key: Long = next.incrementAndGet()) {
+    private companion object { val next = AtomicLong() }
+}
 internal data class ClientUiState(
     val peerName: String = "Peer",
     val initialized: Boolean = false,
@@ -35,6 +38,9 @@ internal data class ClientUiState(
     val remaining: ULong = 0u,
     val needsPeerConfirmation: Boolean = true,
     val foreground: Boolean = false,
+    val refreshing: Boolean = false,
+    val disconnected: Boolean = false,
+    val mailbox: Boolean = false,
     val peerReady: Boolean = false,
     val connection: String = "Offline",
     val notice: String = "Opening protected state…",
@@ -74,12 +80,19 @@ internal class ConversationSession(
     private val actionEpoch = AtomicLong(0)
     private var actionTicket: ActionTicket? = null
     private var nativeGeneration: Pair<NativeClientHandle, ULong>? = null
+    // These vetoes survive a full command channel or a ticket invalidated by navigation.
+    private val paused = AtomicBoolean(false)
+    private val resetSync = AtomicBoolean(false)
+    private val sync = MailRefresh()
+    private var rotation: Pair<ActionTicket, Command.Begin>? = null
     private var wantConnection = false
     private var retryAt = 0L
     private var failures = 0
     private var lastStarted = 0L
 
     private class Connection(val id: Long, val owner: NativeClientHandle) {
+        var checked = false
+        var uploadDeadline: Long? = null
         val generation = AtomicReference<ULong?>(null)
         val live = AtomicBoolean(true)
         lateinit var transport: RelayTransport
@@ -94,6 +107,8 @@ internal class ConversationSession(
         data class ScanStart(val ticket: ScanTicket) : Command
         data class ScanReset(val ticket: ScanTicket, val epoch: Long) : Command
         data object Redisplay : Command
+        data object Pull : Command
+        class Viewed(val ids: List<ByteArray>) : Command
         data object Connect : Command
         data object Disconnect : Command
         data class Opened(val connection: Connection) : Command
@@ -110,6 +125,10 @@ internal class ConversationSession(
                 for (command in commands) {
                     if (!alive.get()) { releaseCommand(command); break }
                     try {
+                        if (resetSync.getAndSet(false)) finishSync()
+                        if (paused.get() && !sync.disconnected) {
+                            sync.disconnect(); finishSync(); wantConnection = false; stopCurrentSocket()
+                        }
                         if (active.get()?.live?.get() != true) invalidateNative()
                         if (!mutableState.value.fatal) execute(command)
                     } catch (_: MobileException.Storage) { fatalStorage() }
@@ -144,7 +163,7 @@ internal class ConversationSession(
         scanEpoch.incrementAndGet()
         mutableState.update { it.copy(actions = null, scanner = false, scanTicket = null,
             frames = emptyList(), privacyEpoch = it.privacyEpoch + 1) }
-        commands.trySend(Command.Wake)
+        if (value) commands.trySend(Command.Wake)
         Unit
     }
 
@@ -157,6 +176,7 @@ internal class ConversationSession(
         synchronized(lifecycleLock) {
             foreground.set(value)
             if (!value) {
+                resetSync.set(true)
                 selected.set(false)
                 reading.set(false)
                 stopCurrentSocket()
@@ -199,9 +219,12 @@ internal class ConversationSession(
         mutableState.update { if (it.frames === displayed) it.copy(frames = emptyList()) else it }
     }
     internal fun redisplay(ticket: ActionTicket?) = user(ticket, Command.Redisplay)
+    internal fun pull(ticket: ActionTicket?) = user(ticket, Command.Pull)
+    internal fun viewed(ticket: ActionTicket?, ids: List<ByteArray>) = user(ticket, Command.Viewed(ids))
     internal fun connect(ticket: ActionTicket?) = user(ticket, Command.Connect)
     internal fun disconnect(ticket: ActionTicket?) {
         if (ticket == null || !valid(ticket)) return
+        paused.set(true)
         active.get()?.takeIf { it.owner === ticket.owner }?.let { closeConnection(it) }
         mutableState.update { it.copy(peerReady = false, connection = "Offline") }
         user(ticket, Command.Disconnect)
@@ -236,12 +259,28 @@ internal class ConversationSession(
         when (command) {
             is Command.User -> { if (valid(command.ticket)) execute(command.operation, command.ticket) }
             Command.Wake -> {
-                if (!foreground.get()) invalidateNative()
+                if (!foreground.get()) { invalidateNative(); finishSync() }
                 refresh()
+                val ui = mutableState.value
+                if (ui.mailbox && ui.phase == "confirmed" && ui.frames.isEmpty() && !ui.scanner && foreground.get()) {
+                    if (selected.get() || sync.disconnected || ui.needsPeerConfirmation) restoreUnread()
+                    if (!selected.get()) startSync() // The chat screen requests its own check on entry.
+                }
                 maybeConnect()
+            }
+            Command.Pull -> startSync()
+            is Command.Viewed -> if (reading.get() && command.ids.isNotEmpty()) {
+                client().readMail(command.ids)
+                mutableState.update { state -> state.copy(messages = state.messages.map { line ->
+                    if (line.mailId in command.ids) line.copy(mailId = null) else line
+                }) }
             }
             Command.Tick -> {
                 val connection = active.get()
+                val now = SystemClock.elapsedRealtime()
+                if (sync.expired(now) || connection?.uploadDeadline?.let { now >= it } == true) {
+                    stopCurrentSocket(); finishSync(); refresh(REFRESH_FAILED); return
+                }
                 if (connection != null && isCurrent(connection)) connection.generation.get()?.let { applyUpdate(connection, client().tick(it)) }
                 else {
                     invalidateNative()
@@ -263,26 +302,35 @@ internal class ConversationSession(
                 if (command.connection.owner !== handle || command.connection.id != sequence.get()) return
                 // Generation is scoped to a native instance. Never invoke a replacement client's session.
                 command.generation?.let { handle.client.networkClosed(it) }
+                finishSync()
                 if (!wantConnection) return
                 failures = (failures + 1).coerceAtMost(5)
                 retryAt = SystemClock.elapsedRealtime() + (1_000L shl failures).coerceAtMost(30_000) + Random.nextLong(1_000)
-                refresh("Disconnected. Any attempted delivery remains unconfirmed.")
+                refresh(if (mutableState.value.mailbox) REFRESH_FAILED else "Disconnected. Any attempted delivery remains unconfirmed.")
             }
             Command.Connect -> {
                 scanEpoch.incrementAndGet()
                 mutableState.update { it.copy(scanner = false, scanTicket = null) }
+                paused.set(false)
+                sync.connect()
                 wantConnection = true; retryAt = 0; maybeConnect()
             }
-            Command.Disconnect -> { wantConnection = false; stopCurrentSocket(); invalidateNative(); refresh("Offline. No messages are queued for later.") }
+            Command.Disconnect -> {
+                paused.set(true)
+                sync.disconnect(); finishSync(); wantConnection = false
+                stopCurrentSocket(); invalidateNative(); refresh("Disconnected. Tap Connect to resume.")
+            }
             is Command.Send -> if (isCurrent(command.connection)) {
                 val generation = command.connection.generation.get() ?: return
                 mutableState.update { it.copy(busy = true) }
-                // Rust checks confirmed+fresh peer readiness and commits consumption BEFORE returning.
+                // Rust checks the selected delivery mode and commits pad consumption before returning.
                 val packet = client().prepareMessage(generation, command.text)
                 val queued = isCurrent(command.connection) && command.connection.transport.send(packet)
                 mutableState.update {
                     if (isCurrent(command.connection)) it.copy(messages = (it.messages + ChatLine(command.text, true)).takeLast(100)) else it
                 }
+                if (queued && mutableState.value.mailbox) command.connection.uploadDeadline = SystemClock.elapsedRealtime() + 30_000
+                if (!queued) closeConnection(command.connection)
                 refresh(if (queued) "Delivery unconfirmed. Never automatically retried." else "Delivery unconfirmed; the reserved slot is spent.")
             }
             is Command.Rename -> {
@@ -292,10 +340,17 @@ internal class ConversationSession(
             is Command.Begin -> if (foreground.get()) {
                 require(validAllocation(command.alice, command.bob))
                 if (!prepareUsername()) return
-                stopForPairing()
-                mutableState.update { it.copy(busy = true) }
-                val frames = client().beginPairing(command.alice.toUShort(), command.bob.toUShort())
-                showFrames(frames, "Display this privately to your intended peer, then scan their reply.", actions = actions)
+                if (mutableState.value.mailbox) {
+                    val connection = active.get()
+                    if (actions == null || connection == null || !client().status().canDeposit || sync.active) {
+                        refresh("Connect and finish checking mail before replenishing."); return
+                    }
+                    val packet = client().fetchMail(checkNotNull(connection.generation.get()), true) ?: return
+                    rotation = actions to command
+                    sync.begin(SystemClock.elapsedRealtime()); sync.request()
+                    if (!connection.transport.send(packet)) { finishSync(); closeConnection(connection) }
+                    refresh("Checking for pending mail…")
+                } else beginExchange(command, actions)
             }
             is Command.ScanStart -> if (currentScan(command.ticket)) {
                 if (!command.ticket.started.compareAndSet(false, true)) return
@@ -329,13 +384,89 @@ internal class ConversationSession(
         }
     }
 
-    private fun applyUpdate(connection: Connection, update: NetworkUpdate) {
-        for (packet in update.outbound) if (!isCurrent(connection) || !connection.transport.send(packet)) { closeConnection(connection); return }
-        if (update.peerReady) failures = 0
-        mutableState.update {
-            if (isCurrent(connection)) it.receive(update.received, reading.get()) else it
+    private fun beginExchange(command: Command.Begin, actions: ActionTicket?) {
+        // Consume the native drain barrier before disconnect invalidates its generation.
+        val frames = client().beginExchange(command.alice.toUShort(), command.bob.toUShort(), BuildConfig.TEST_RELAY)
+        stopForPairing()
+        showFrames(frames, "Display this privately to your intended peer, then scan their reply.", actions = actions)
+    }
+
+    private fun restoreUnread() {
+        val saved = client().unreadMail()
+        mutableState.update { ui ->
+            if (!foreground.get()) ui else {
+                val added = saved.filterNot { mail -> ui.messages.any { it.mailId.contentEquals(mail.id) } }
+                ui.copy(messages = (ui.messages + added.map { ChatLine(it.text, false, mailId = it.id) }).takeLast(100),
+                    unread = saved.isNotEmpty() && !reading.get())
+            }
         }
-        refresh()
+    }
+
+    private fun finishSync() {
+        sync.finish(); rotation = null
+        mutableState.update { it.copy(refreshing = false) }
+    }
+
+    private fun startSync() {
+        val ui = mutableState.value
+        if (!ui.mailbox || !foreground.get() || paused.get() || sync.disconnected || ui.scanner || ui.frames.isNotEmpty()) return
+        if (ui.needsPeerConfirmation) {
+            wantConnection = true; maybeConnect(); return
+        }
+        if (!sync.begin(SystemClock.elapsedRealtime())) return
+        restoreUnread() // Also recover a receipt committed during a previous socket close.
+        mutableState.update { it.copy(refreshing = foreground.get()) }
+        wantConnection = true; retryAt = 0
+        maybeConnect()
+        if (!wantConnection) { finishSync(); return }
+        active.get()?.let { fetchWhenReady(it) }
+    }
+
+    private fun fetchWhenReady(connection: Connection) {
+        val generation = connection.generation.get() ?: return
+        if (!isCurrent(connection) || !client().status().mailReady || !sync.request()) return
+        val packet = client().fetchMail(generation, false) ?: return
+        if (!connection.transport.send(packet)) { finishSync(); closeConnection(connection); refresh(REFRESH_FAILED) }
+    }
+
+    private fun applyUpdate(connection: Connection, update: NetworkUpdate) {
+        if (!isCurrent(connection)) return
+        if (mutableState.value.mailbox && update.received.isNotEmpty()) restoreUnread()
+        for (packet in update.outbound) if (!isCurrent(connection) || !connection.transport.send(packet)) {
+            finishSync(); closeConnection(connection); refresh(REFRESH_FAILED); return
+        }
+        if (update.peerReady) failures = 0
+        if (!mutableState.value.mailbox) {
+            mutableState.update { if (isCurrent(connection)) it.receive(update.received, reading.get()) else it }
+            refresh(); return
+        }
+        when (update.mailEvent) {
+            "queued" -> {
+                connection.uploadDeadline = null
+                mutableState.update { ui ->
+                    val last = ui.messages.indexOfLast { it.outgoing }
+                    ui.copy(messages = ui.messages.mapIndexed { index, line -> if (index == last) line.copy(queued = true) else line })
+                }
+                refresh("Queued")
+            }
+            "blocked" -> {
+                connection.uploadDeadline = null
+                if (rotation != null) finishSync()
+                refresh("Mailbox full or paused. Check both phones before replenishing. Spent sends are not refunded.")
+            }
+            "frozen" -> {
+                val pending = rotation
+                finishSync()
+                if (pending != null && valid(pending.first)) beginExchange(pending.second, pending.first)
+                else closeConnection(connection)
+                return
+            }
+            "fetch" -> { sync.begin(SystemClock.elapsedRealtime()); sync.request(); refresh() }
+            "done" -> { connection.checked = true; failures = 0; finishSync(); refresh("Up to date") }
+            else -> refresh()
+        }
+        if (!connection.checked && !sync.active && client().status().mailReady) startSync()
+        else if (sync.active && !sync.requested) fetchWhenReady(connection)
     }
     private fun refresh(notice: String? = null) {
         selectionPending.set(false)
@@ -345,13 +476,16 @@ internal class ConversationSession(
         if (actionTicket?.owner !== owner || actionTicket?.epoch != actionEpoch.get()) actionTicket = ActionTicket(actionEpoch.get(), owner)
         mutableState.update {
             val connection = active.get()
-            val ready = foreground.get() && connection?.live?.get() == true && connection.generation.get() == status.networkGeneration && status.peerReady
+            val ready = foreground.get() && connection?.live?.get() == true && connection.generation.get() == status.networkGeneration &&
+                (if (status.mailbox) status.canDeposit && connection.checked else status.peerReady)
             it.copy(initialized = true, phase = status.phase,
                 peerName = chatTitle(status.peerName, foreground.get()), role = status.role.toInt(), remaining = status.remaining,
                 actions = if (foreground.get() && selected.get() && !selectionPending.get()) actionTicket else null,
                 needsPeerConfirmation = status.needsPeerConfirmation,
-                foreground = foreground.get(), peerReady = ready, busy = false,
-                connection = if (ready) "Authenticated peer ready" else if (connection?.live?.get() == true) "Connecting / waiting for authenticated peer" else "Offline",
+                foreground = foreground.get(), peerReady = ready, busy = rotation != null,
+                mailbox = status.mailbox, disconnected = sync.disconnected,
+                refreshing = foreground.get() && sync.active && rotation == null,
+                connection = if (status.mailReady) "Mailbox connected" else if (ready) "Authenticated peer ready" else if (connection?.live?.get() == true) "Connecting / waiting for authenticated peer" else "Offline",
                 notice = notice ?: if (!it.initialized) "Protected state opened. Use harmless test data until qualification is complete." else it.notice)
         }
     }
@@ -368,6 +502,7 @@ internal class ConversationSession(
         refresh(if (displayed) notice else "Display cleared after a lifetime change. Redisplay saved state explicitly if needed.")
     }
     private fun stopForPairing(invalidateScanner: Boolean = true) {
+        finishSync()
         if (invalidateScanner) scanEpoch.incrementAndGet()
         wantConnection = false
         stopCurrentSocket()
@@ -380,7 +515,12 @@ internal class ConversationSession(
     }
     private fun maybeConnect() {
         val now = SystemClock.elapsedRealtime()
-        if (!wantConnection || !foreground.get() || mutableState.value.fatal || client().status().phase != "confirmed" || active.get() != null || now < retryAt || now - lastStarted < 1_000) return
+        if (paused.get() || !wantConnection || !foreground.get() || mutableState.value.fatal || client().status().phase != "confirmed" || active.get() != null || now < retryAt || now - lastStarted < 1_000) return
+        if (!BuildConfig.TEST_RELAY && mutableState.value.mailbox) {
+            wantConnection = false
+            refresh("This mailbox requires an isolated test relay.")
+            return
+        }
         if (BuildConfig.RELAY_ENDPOINT.isEmpty()) {
             wantConnection = false
             refresh("Networking disabled: no test relay endpoint was configured in this APK.")
@@ -402,12 +542,12 @@ internal class ConversationSession(
             }
         })
         val installed = synchronized(lifecycleLock) {
-            foreground.get() && alive.get() && active.compareAndSet(null, connection)
+            !paused.get() && foreground.get() && alive.get() && active.compareAndSet(null, connection)
         }
         if (!installed) { connection.transport.close(); return }
         lastStarted = now
         retryAt = now + 30_000
-        refresh("Fresh authentication in progress. No offline queue or automatic message resend.")
+        refresh("Authenticating… No automatic message resend.")
         connection.transport.connect()
     }
     private fun stopCurrentSocket() { active.get()?.let { closeConnection(it) } }
@@ -426,15 +566,18 @@ internal class ConversationSession(
     private fun rejected(command: Command) {
         if (command is Command.User) { if (valid(command.ticket)) rejected(command.operation); return }
         if (command is Command.Binary || command is Command.Opened || command == Command.Tick || command is Command.Send) {
+            finishSync()
             active.get()?.let { closeConnection(it) }
             invalidateNative()
         }
-        try { refresh(if (command is Command.Scan) "Frame or exchange rejected. Durable state was not reset; continue or clear only the partial scan."
+        try { refresh(if (mutableState.value.mailbox && (command is Command.Binary || command is Command.Opened || command == Command.Tick)) REFRESH_FAILED
+            else if (command is Command.Scan) "Frame or exchange rejected. Durable state was not reset; continue or clear only the partial scan."
             else "Operation unavailable or rejected. Any consumed send remains spent; delivery is unconfirmed.") }
         catch (_: Exception) { fatalStorage() }
     }
     private fun fatalStorage() {
         actionEpoch.incrementAndGet()
+        finishSync()
         wantConnection = false
         stopCurrentSocket()
         mutableState.update { it.copy(peerName = "Peer", initialized = false, fatal = true, busy = false, peerReady = false, scanner = false, scanTicket = null, actions = null,

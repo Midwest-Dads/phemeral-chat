@@ -39,7 +39,7 @@ This branch implements the Android-first application contract separately from de
   preserving unused slots; no silent storage recreation or uncertain-delivery resend.
 - Native networking: Noise authorization to the relay, a separate pinned-key peer session,
   fresh READY/ACK confirmation and challenge-response liveness before sending.
-- RAM-only relay: proof before route allocation, no durable queue or credential database.
+- RAM-only relay by default. [Demo 2 foreground mail](docs/production-protocol.md#demo-2-exception-foreground-mailbox-test-only-not-reviewed-for-release) requires an isolated SQLite-enabled relay and a new test pairing; it is not part of the published APK.
 - Android integration is being completed independently; the existence of the Rust implementation
   does **not** yet establish a working or qualified Android messenger at this revision.
 - iOS is deferred. Shared Rust/UniFFI is architectural preparation, not a tested iOS app.

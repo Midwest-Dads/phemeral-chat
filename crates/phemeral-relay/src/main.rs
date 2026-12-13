@@ -13,7 +13,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.origin = phemeral_session::canonical_origin(&origin)
             .map_err(|_| "Invalid relay origin configuration")?;
     }
-    let relay = Relay::new(config);
+    let relay = match std::env::var_os("PHEMERAL_MAILBOX_DB") {
+        Some(path) if std::path::Path::new(&path).is_absolute() => {
+            Relay::with_mailbox(config, path.into()).await?
+        }
+        Some(_) => return Err("Mailbox needs an absolute path".into()),
+        None => Relay::new(config),
+    };
     let shutdown = relay.clone();
     tokio::spawn(async move {
         #[cfg(unix)]

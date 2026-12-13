@@ -2,7 +2,7 @@
 
 ## Scope and present qualification boundary
 
-Android-first application implementation, independent of deployment. No accounts/global identity; online-only messages; RAM-only relay. No merge, GHCR publication, production app distribution, infrastructure change or public deployment is authorized by these changes.
+Android-first application implementation, independent of deployment. No accounts/global identity; online-only messages and RAM-only relay by default; see the test-only PHO3 exception in production-protocol.md. No merge, GHCR publication, production app distribution, infrastructure change or public deployment is authorized by these changes.
 
 `docs/production-protocol.md` is the candidate contract. PHO0/PHR0 and the Linux headless filesystem adapter remain legacy synthetic fixtures, not production fallbacks. Core mobile state is available through UniFFI with the headless feature disabled on its direct mobile dependency.
 
@@ -90,3 +90,11 @@ Use three disposable phones A/B/C and a test relay only. Never record QR frames,
 - [ ] With A/B connected, add C via + New chat. Connect A/C. Use equal display names; check local labels. While viewing C receive from B, check B’s unread badge, reply, switch back and check drafts, messages and balances did not cross.
 - [ ] Exhaust, reconnect and replenish A/B while A/C stays usable. Interleave stale camera results and socket callbacks. Background/rotate: verify all sockets close on stop and volatile UI clears. Inspect resource use at the 12-row limit.
 - [ ] Retire B locally, restart A, verify C still works, B is absent and no transcript returns. Interrupt each catalog write boundary and verify no replacement, resurrection or refund.
+
+## Demo 2 test-only foreground mail · outstanding physical checks
+
+- [ ] Privately pair two disposable test profiles on the isolated mailbox relay. Complete initial READY. No optical recordings.
+- [ ] Close Bob, enable airplane mode. Alice sends two harmless messages; confirm two spent slots and two Queued labels. Close Alice and restart the test relay on its original volume.
+- [ ] Open Bob offline. Confirm failure clears spinner. Restore connectivity and pull down from the top. Two messages exactly once, even if reconnect won the race. Repeat pulls; verify no additional pad cost and zero outstanding bodies using aggregate counts only.
+- [ ] Repeat via automatic online reopen, check drafts, scroll anchors, timeout, disconnect, process death before viewing, and isolation across two simultaneous conversations. Confirm no background connection or retained viewed history.
+- [ ] Check both sides of a blocked and successful replenishment, expiration, storage limits and independent protocol/privacy review before release.
