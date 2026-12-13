@@ -50,4 +50,18 @@ class ChatNavigationTest {
             assertFalse(state.canSend("x"))
         }
     }
+    @Test fun equalNamesDoNotMergeTranscriptsOrUnreadState() {
+        val first = paired.receive(listOf("a"), true)
+        val second = paired.receive(List(110) { "b" }, false)
+        assertFalse(first.unread)
+        assertTrue(second.unread)
+        assertEquals(100, second.messages.size)
+        assertTrue(second.messages.all { it.text == "b" })
+        assertTrue(first.messages.single().text == "a")
+        assertFalse(paired.copy(foreground = false).receive(listOf("a"), false).unread)
+        assertEquals(Page.PAIR, paired.copy(phase = "display_offer").initialPage())
+        assertEquals(Page.CHAT, paired.initialPage())
+        val rows = Directory(rows = mapOf("1234567" to null, "1234568" to null))
+        assertFalse(rows.label("1234567") == rows.label("1234568"))
+    }
 }

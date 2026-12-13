@@ -32,60 +32,127 @@ class ClientRepositoryTest {
         }
         return DurableStateFile.open(directory, custody, operations, create)
     }
-    private fun repository(create: Boolean) = ClientRepository.open(store("catalog", create)) { name, fresh -> store(name, fresh) }
     private fun DurableStateFile.put(text: String) = commit(MessageDigest.getInstance("SHA-256").digest(load()), text.toByteArray())
-    private class Handle : AutoCloseable { var closed = false; override fun close() { closed = true } }
+    private class Handle(val file: DurableStateFile) : AutoCloseable {
+        var closed = false
+        val phase get() = String(file.load())
+        override fun close() { closed = true }
+    }
+    private var latest: Handle? = null
+    private fun repository(create: Boolean) = ClientRepository.open(store("catalog", create), ::store, { file ->
+        if (file.newlyCreated) file.put("unpaired")
+        Handle(file).also { latest = it }
+    }, { it.phase == "deleted" })
 
-    @Test fun explicitReplacementPublishesOnlyInitializedDifferentStore() {
-        lateinit var originalId: ByteArray
-        val repo = repository(true)
-        repo.active.put("deleted") // Stand-in for the native, durable tombstone.
-        originalId = repo.active.identity()
-        val newHandle = repo.createAfterDeletion { next ->
-            assertFalse(originalId.contentEquals(next.identity()))
-            assertArrayEquals(byteArrayOf(), next.load())
-            next.put("unpaired")
-            Handle()
-        }
-        assertFalse(newHandle.closed)
-        newHandle.close()
-        repo.close()
-        repository(false).use { resumed ->
-            assertFalse(originalId.contentEquals(resumed.active.identity()))
-            assertEquals("unpaired", String(resumed.active.load()))
+    private fun legacy(phase: String): String {
+        val id = java.util.UUID.randomUUID().toString()
+        store(id, true).use { it.put(phase) }
+        store("catalog", true).use { it.put(id) }
+        return id
+    }
+
+    @Test fun migrationPreservesLegacyStateAcrossRepeatedReopen() {
+        for (phase in listOf("confirmed:3", "display_offer", "display_reply", "unpaired", "deleted")) {
+            val id = legacy(phase)
+            repeat(2) {
+                repository(false).use { repo ->
+                    if (phase == "deleted") assertTrue(repo.ids.isEmpty()) else {
+                        assertEquals(listOf(id), repo.ids)
+                        assertEquals(phase, repo.handle(id)?.phase)
+                    }
+                }
+            }
+            store(id, false).use { assertEquals(phase, String(it.load())) }
+            assertTrue(File(temporary.root, "catalog").deleteRecursively())
+            keys.remove("catalog")
         }
     }
+
+    @Test fun twoLiveStoresRetireOnlyExactTombstonedOwner() {
+        val first = legacy("confirmed:3")
+        val second = repository(false).use { repo ->
+            val second = repo.add()
+            val a = checkNotNull(repo.handle(first))
+            val b = checkNotNull(repo.handle(second))
+            assertNotSame(keys[first], keys[second])
+            assertThrows(IllegalStateException::class.java) { repo.retire(first, a) }
+            b.file.put("deleted")
+            assertThrows(IllegalStateException::class.java) { repo.retire(first, b) }
+            repo.retire(second, b)
+            assertTrue(b.closed)
+            assertFalse(a.closed)
+            assertEquals("confirmed:3", a.phase)
+            second
+        }
+        repository(false).use { assertEquals(listOf(first), it.ids); assertNotEquals(second, it.add()) }
+    }
+
+    @Test fun interruptedRetirementReconcilesOnNextOpen() {
+        val survivor = repository(true).use { repo ->
+            val retired = repo.add()
+            val other = repo.add()
+            repo.handle(retired)!!.file.put("deleted")
+            other
+        }
+        repository(false).use { assertEquals(listOf(survivor), it.ids) }
+    }
+
     @Test fun ambiguousCatalogCommitClosesNewHandleAndNeverRetriesLiveRepository() {
         val repo = repository(true)
-        repo.active.put("deleted")
-        val handle = Handle()
         failCatalogAfterRename = true
-        assertThrows(IOException::class.java) { repo.createAfterDeletion { next -> next.put("unpaired"); handle } }
-        assertTrue(handle.closed)
-        assertThrows(IllegalStateException::class.java) { repo.createAfterDeletion { Handle() } }
+        assertThrows(IOException::class.java) { repo.add() }
+        assertTrue(latest!!.closed)
+        assertThrows(IllegalStateException::class.java) { repo.add() }
         repo.close()
         failCatalogAfterRename = false
-        repository(false).use { assertEquals("unpaired", String(it.active.load())) }
+        repository(false).use { assertEquals("unpaired", it.handle(it.ids.single())?.phase) }
     }
-    @Test fun missingReferencedStoreFailsRatherThanCreatingNew() {
-        val repo = repository(true)
-        repo.active.put("unpaired")
-        val path = String(repo.active.identity(), Charsets.UTF_8)
-        repo.close()
-        assertTrue(File(path).deleteRecursively())
-        assertThrows(IllegalStateException::class.java) { repository(false) }
-        assertFalse(File(path).exists())
+
+    @Test fun interruptedMigrationDoesNotReinitializeExistingState() {
+        val id = legacy("confirmed:2")
+        failCatalogAfterRename = true
+        assertThrows(IOException::class.java) { repository(false) }
+        assertTrue(latest!!.closed)
+        failCatalogAfterRename = false
+        repository(false).use { assertEquals("confirmed:2", it.handle(id)?.phase) }
     }
-    @Test fun installationProfileIsIndependentOfRelationshipAndPersists() {
+
+    @Test fun missingReferencedStoreIsIsolatedNeverRecreated() {
+        val ids = repository(true).use { listOf(it.add(), it.add()) }
+        val path = File(temporary.root, ids.first())
+        assertTrue(path.deleteRecursively())
+        repository(false).use {
+            assertEquals(ids, it.ids)
+            assertNull(it.handle(ids.first()))
+            assertNotNull(it.handle(ids.last()))
+        }
+        assertFalse(path.exists())
+    }
+
+    @Test fun unreadableLegacyStoreNeverUpgrades() {
+        val id = legacy("confirmed:2")
+        keys.remove(id)
+        repository(false).use { assertFalse(it.canAdd); assertNull(it.handle(id)) }
+        store("catalog", false).use { assertEquals(id, String(it.load())) }
+    }
+
+    @Test fun invalidCatalogIsNotAnInvitationToCreate() {
+        val id = java.util.UUID.randomUUID().toString()
+        for (bad in listOf("", "PC3:", "PC2:" + id + id, "PC2:../", id.dropLast(1), id + id)) {
+            assertThrows(Exception::class.java) { ConversationCatalog.decode(bad.toByteArray()) }
+        }
+    }
+
+    @Test fun installationProfileIsIndependentOfRelationships() {
         repository(true).use { repo ->
-            repo.active.put("deleted")
+            repo.add()
             assertEquals("", repo.profile(store("profile", true)))
             assertEquals("Andrew 🦊", repo.profile(store("profile", false), "Andrew 🦊"))
-            repo.createAfterDeletion { next -> next.put("unpaired"); Handle() }.close()
+            repo.add()
         }
         repository(false).use { repo ->
             assertEquals("Andrew 🦊", repo.profile(store("profile", false)))
-            assertEquals("unpaired", String(repo.active.load()))
+            assertEquals(2, repo.ids.size)
             assertEquals("", repo.profile(store("profile", false), ""))
         }
     }

@@ -30,3 +30,24 @@ internal fun ClientUiState.canSend(text: String) = foreground && initialized && 
 // Only the two screens used for the recording. All other versions fail closed.
 internal fun Page.demoCaptureAllowed(version: String, debug: Boolean) =
     !debug && version == "0.0.5" && (this == Page.HOME || this == Page.CHAT)
+
+internal fun ClientUiState.receive(lines: List<String>, reading: Boolean): ClientUiState =
+    if (!foreground || fatal || lines.isEmpty()) this else copy(
+        messages = (messages + lines.map { ChatLine(it, false) }).takeLast(100),
+        unread = unread || !reading,
+    )
+
+internal fun ClientUiState.initialPage() = if (phase == "confirmed") Page.CHAT else Page.PAIR
+
+internal fun ClientUiState.rowStatus(): String = when {
+    fatal -> "Unavailable · reopen the app"
+    !initialized -> "Opening…"
+    phase == "confirmed" -> "$remaining sends left · $connection"
+    phase == "unpaired" -> "Pair in person"
+    else -> "Resume pairing"
+}
+
+internal fun Directory.label(id: String): String {
+    val length = (6..id.length).first { n -> rows.keys.none { it != id && it.startsWith(id.take(n)) } }
+    return "#${id.take(length)}"
+}

@@ -166,4 +166,18 @@ class DurableStateFileTest {
         assertThrows(Exception::class.java) { EncryptedStateCodec.decrypt(one, Keys().create()) }
         assertThrows(Exception::class.java) { EncryptedStateCodec.decrypt(one.apply { this[4] = 2 }, key) }
     }
+    @Test fun poisoningOneLiveStoreDoesNotPoisonItsSibling() {
+        val faults = Files()
+        DurableStateFile.open(File(temporary.root, "first"), Keys(), faults, true).use { first ->
+            DurableStateFile.open(File(temporary.root, "second"), Keys(), Files(), true).use { second ->
+                first.commit(byteArrayOf(1))
+                second.commit(byteArrayOf(2))
+                faults.failAt = "directory-sync"
+                assertThrows(IOException::class.java) { first.commit(byteArrayOf(3)) }
+                assertThrows(IllegalStateException::class.java) { first.load() }
+                second.commit(byteArrayOf(4))
+                assertArrayEquals(byteArrayOf(4), second.load())
+            }
+        }
+    }
 }
