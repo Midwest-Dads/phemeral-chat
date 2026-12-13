@@ -104,3 +104,12 @@ CameraX1.5.1, ZXing3.5.4, Java-WebSocket1.6.0 and SLF4J-nop2.0.16 are deliberate
 See the security notes for the known fragmentation advisory, contextual TLS/blocklist policy and
 limits of advisory scans. Frozen-toolchain lint exclusions are restricted to dependency-update
 suggestions, `OldTargetApi` and unsupported ChromeOS/x86; there is no broad lint baseline.
+
+### Native Chats UI rehearsal (two test phones)
+
+Use harmless synthetic data and a test relay only. Never record codes, names or chat contents.
+
+- Check system light/dark mode, large text, keyboard insets and Back. Chats represents the one active relationship, not a history. About shows review limits and relay mode.
+- Pair in person. Check allocation limits, camera denial/retry, stopping a partial scan and recovering the saved offer/reply after backgrounding. Exercise manual and cycling frames. Open chat after the final scan; verify backing out and rotating does not redisplay a dismissed code.
+- Connect both phones. Check waiting, offline, ready, 126-byte UTF-8 input, unconfirmed sends, and clearing messages and drafts on background. Check local renaming under Details.
+- Exhaust one direction; verify incoming messages still work. Use Details → Manage in-person exchange for final-code recovery and replenishment. Verify only the original displayer starts replenishment and unused sends survive. Check cancel/confirm retirement and separate fresh setup.

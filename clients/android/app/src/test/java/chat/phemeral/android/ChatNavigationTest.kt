@@ -1,0 +1,43 @@
+package chat.phemeral.android
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChatNavigationTest {
+    private val paired = ClientUiState(initialized = true, foreground = true, phase = "confirmed",
+        peerReady = true, busy = false, remaining = 1uL)
+
+    @Test fun routesRespectAuthorityAndPrivacy() {
+        assertEquals(Page.CHAT, paired.page(Page.CHAT))
+        for (phase in listOf("unpaired", "display_offer", "display_reply", "deleted")) {
+            assertEquals(Page.HOME, paired.copy(phase = phase).page(Page.CHAT))
+        }
+        val code = paired.copy(frames = listOf(byteArrayOf()))
+        assertEquals(Page.CODE, code.page(Page.CHAT))
+        assertEquals(Page.SCAN, code.copy(scanner = true).page(Page.CHAT))
+        assertEquals(Page.STATUS, code.copy(foreground = false).page(Page.CHAT))
+        assertEquals(Page.STATUS, code.copy(fatal = true).page(Page.CODE))
+    }
+
+    @Test fun onlyOriginalDisplayerCanReplenishAfterConfirmation() {
+        assertTrue(paired.copy(phase = "unpaired").canStartExchange)
+        assertFalse(paired.canStartExchange)
+        assertTrue(paired.copy(needsPeerConfirmation = false).canStartExchange)
+        assertFalse(paired.copy(needsPeerConfirmation = false, role = 1).canStartExchange)
+        assertTrue(validAllocation(399, 1))
+        assertFalse(validAllocation(399, 2))
+        assertFalse(validAllocation(0, 5))
+    }
+
+    @Test fun sendRequiresLiveCapacityAndFitsUtf8() {
+        assertTrue(paired.canSend("é".repeat(63)))
+        assertFalse(paired.canSend("é".repeat(64)))
+        assertFalse(paired.canSend(""))
+        for (state in listOf(paired.copy(remaining = 0uL), paired.copy(peerReady = false),
+            paired.copy(foreground = false), paired.copy(busy = true), paired.copy(scanner = true))) {
+            assertFalse(state.canSend("x"))
+        }
+    }
+}
