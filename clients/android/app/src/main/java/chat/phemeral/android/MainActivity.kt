@@ -97,7 +97,7 @@ private fun PhemeralScreen(directory: Directory, model: ClientViewModel, appWind
                 about -> Page.ABOUT
                 else -> Page.HOME
             }
-            val capture = CapturePolicy(page, appWindow)
+            val capture = capturePolicy(page, appWindow)
             BackHandler(enabled = about) { about = false }
             Surface(Modifier.fillMaxSize()) {
                 Column(Modifier.systemBarsPadding().verticalScroll(remember { ScrollState(0) }).padding(20.dp),
@@ -146,7 +146,7 @@ private fun PhemeralScreen(directory: Directory, model: ClientViewModel, appWind
 }
 
 @Composable
-private fun CapturePolicy(page: Page, appWindow: android.view.Window): Boolean {
+private fun capturePolicy(page: Page, appWindow: android.view.Window): Boolean {
     val capture = page.demoCaptureAllowed(BuildConfig.VERSION_NAME, BuildConfig.DEBUG)
     androidx.compose.runtime.DisposableEffect(appWindow, capture) {
         if (capture) appWindow.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -182,7 +182,7 @@ private fun SessionScreen(state: ClientUiState, model: ConversationSession, appW
     }
     var requested by remember(state.phase) { mutableStateOf(state.initialPage()) }
     val page = state.page(requested)
-    CapturePolicy(page, appWindow)
+    capturePolicy(page, appWindow)
     androidx.compose.runtime.DisposableEffect(model, page) {
         model.readingChat(page == Page.CHAT)
         onDispose { model.readingChat(false) }
