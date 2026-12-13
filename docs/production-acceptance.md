@@ -74,3 +74,12 @@ Review the custom pad/message construction, optical assumptions, transcript/stat
 ## Handoff requirements
 
 Record final source commit, CI run URLs, Android test artifact, relay image artifact/image ID, protocol versions and residual limitations. Image tar is retained for review only: it is not a GHCR digest/release or deployment approval. Repository publication protections/GHCR permissions, production signing/distribution, TLS/ingress/DNS/host rollout and live operational acceptance are separate tasks.
+
+## Android multiple-conversation gate (outstanding)
+
+Use three disposable phones A/B/C and a test relay only. Never record QR frames, names, messages or secrets.
+
+- [ ] Pair A/B on a signing-compatible 0.0.4 test baseline, spend a slot, then update A in place. Verify the exact balance and pairing. Repeat for unfinished, unpaired and retired states. A clean install is not an upgrade test.
+- [ ] With A/B connected, add C via + New chat. Connect A/C. Use equal display names; check local labels. While viewing C receive from B, check B’s unread badge, reply, switch back and check drafts, messages and balances did not cross.
+- [ ] Exhaust, reconnect and replenish A/B while A/C stays usable. Interleave stale camera results and socket callbacks. Background/rotate: verify all sockets close on stop and volatile UI clears. Inspect resource use at the 12-row limit.
+- [ ] Retire B locally, restart A, verify C still works, B is absent and no transcript returns. Interrupt each catalog write boundary and verify no replacement, resurrection or refund.

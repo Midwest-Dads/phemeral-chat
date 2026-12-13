@@ -25,11 +25,19 @@ the live adapter. A failure after rename is ambiguous, not grounds for refund/re
 may recover the durable snapshot; it cannot restore a spent allocation. Empty initialization is
 accepted only by an explicitly new native client, never as a resumable relationship.
 
-An encrypted, locked catalog selects one UUID-named relationship store. Retirement commits a
-tombstone. A separate explicit action initializes a different store/key and only then publishes
-its catalog reference. Ambiguous initialization/publication fails closed and closes new handles;
-old stores remain tombstones. Missing keys/state, unknown formats and corruption do not create
-replacement relationships. No automatic migration/reset path is provided.
+The encrypted, locked catalog keeps its original file and alias. A canonical 36-byte legacy UUID
+is upgraded only after native validation, without reserializing its relationship. The new format is
+ASCII PC2: followed by zero to twelve distinct canonical 36-byte UUIDs. No downgrade reader exists.
+Only explicit creation generates a UUID, new store and Keystore key. Publish after native initialization;
+never discover orphan directories. Commit the native tombstone before dropping a reference and reconcile
+on restart. Failed catalog writes stop all sessions. Missing or damaged listed stores stay unavailable;
+never silently replace keys/state. An unreadable legacy store blocks catalog changes.
+
+**Integration contract (persistence, UI, identity and iOS):** use the full random local UUID as the
+installation-scoped conversation key, stable across renames, reconnects, top-ups and restarts. Never use
+names, displayed short labels, row order, network generation or rotating route material for routing.
+Never send the UUID to the peer or relay; the two phones have different local IDs. Future history and
+notification routing must check current membership and reject retired IDs. No message history is added.
 
 Cloud backup and transfer rules exclude app state on legacy/API31+ paths, in addition to
 `allowBackup=false` and `noBackupFilesDir`. These are mitigations, **not privileged anti-rollback**.
@@ -38,20 +46,19 @@ kill or in-place update behavior. Those remain device gates.
 
 ## Lifecycle, optical exchange and UI
 
-One serialized native command actor has a bounded 32-command input channel. Exact owner +
+Each relationship has a bounded 32-command actor on one serialized worker. Exact owner +
 lifetime capabilities bind UI commands/confirmation dialogs, camera frames, permission results
 and sockets. Scanner start/reset obtains a fresh native scan token. Native `Stale` is ignored,
 not treated as permission to close a replacement socket/client. In-flight scan/offer results are
 checked again before private frames are displayed, including a background/foreground roundtrip.
-Activity `onStop` invalidates tickets, clears displayed state and closes the current transport;
+Activity `onStop` invalidates tickets, clears displayed state and closes every transport;
 native `networkClosed` invalidates its exact owner/generation atomically without waiting for a
 storage transaction. Draft/dialog state is keyed to the privacy epoch, not delayed effect cleanup.
 
 CameraX uses preview/image analysis with a bounded luminance copy and QR-only decoding. `PH1:`
 wraps canonical base64 optical frames (71–198 bytes); QR decoded **text**, not QR codeword bytes,
 is passed through the lossless envelope. No photo/gallery/import/export/share feature exists.
-`FLAG_SECURE` is set before content is shown except in the 0.0.3 demo release, which allows
-screenshots and screen recordings until upgraded. No version can stop an external camera: anyone recording
+`FLAG_SECURE` is set before content is shown except on Chats and Conversation in the 0.0.5 demo. No version can stop an external camera: anyone recording
 the private optical exchange may learn the actual transferred pad. Use harmless synthetic data.
 
 Pending optical exchange, local confirmation, authenticated peer confirmation, connectivity and
@@ -61,7 +68,7 @@ receipt**. Rust, not the UI, gates sends and top-up continuity.
 
 Sending commits consumption before returning ciphertext; receiving commits replay state before
 returning plaintext. Every attempted send is labelled delivery unconfirmed. No automatic resend,
-refund or offline message retry. At most 100 displayed messages are kept in memory, not saved
+refund or offline message retry. At most 100 displayed messages per relationship are kept in memory, not saved
 state/history. Password-style, non-autocorrect input is a mitigation, not trust in a compromised
 keyboard. Neither JVM/native heap scrubbing nor prevention of screenshots on every OEM is claimed.
 
