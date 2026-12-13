@@ -26,3 +26,7 @@ internal fun validAllocation(first: Int, second: Int) =
 internal fun ClientUiState.canSend(text: String) = foreground && initialized && !fatal &&
     phase == "confirmed" && !scanner && peerReady && !busy && remaining > 0uL &&
     text.toByteArray(Charsets.UTF_8).size in 1..126
+
+// Only the two screens used for the recording. All other versions fail closed.
+internal fun Page.demoCaptureAllowed(version: String, debug: Boolean) =
+    !debug && version == "0.0.5" && (this == Page.HOME || this == Page.CHAT)
