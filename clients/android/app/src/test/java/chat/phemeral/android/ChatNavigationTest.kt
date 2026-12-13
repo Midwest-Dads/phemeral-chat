@@ -6,6 +6,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatNavigationTest {
+    @Test fun recordingExceptionIsLimitedToDemoChatScreens() {
+        for (page in Page.entries) {
+            assertEquals(page == Page.HOME || page == Page.CHAT, page.demoCaptureAllowed("0.0.5", false))
+            assertFalse(page.demoCaptureAllowed("0.0.5", true))
+            for (version in listOf("0.0.3", "0.0.4", "0.0.6", "0.0.50")) {
+                assertFalse(page.demoCaptureAllowed(version, false))
+            }
+        }
+    }
+
     private val paired = ClientUiState(initialized = true, foreground = true, phase = "confirmed",
         peerReady = true, busy = false, remaining = 1uL)
 

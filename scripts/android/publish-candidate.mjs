@@ -46,6 +46,7 @@ for (const release of releases.filter(r => r.tag_name.startsWith('android-v'))) 
         'Version code must exceed every published Android release');
 }
 const notes = `# Phemeral ${manifest.versionName}\n\nExperimental two-phone build. Production-signed, **not independently security reviewed or physically qualified**. Use harmless test data only.
+${manifest.versionName === "0.0.5" ? "\n**Demo only: screenshots and recording are enabled on Chats and in conversations, including existing messages. Use disposable profiles only. Stop recording before pairing. Never record or share codes.**\n" : ""}
 ${manifest.versionName === "0.0.3" ? "\n**Demo only: screenshots and screen recording are enabled throughout this version, including existing chats and pairing codes. Use disposable test profiles only. Do not record or share pairing codes.**\n" : ""}
 
 - Camera pairing, protected local state and online-only messaging.

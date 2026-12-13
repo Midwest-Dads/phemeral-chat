@@ -61,10 +61,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        // Only the 0.0.3 demo release permits screen recording.
-        if (BuildConfig.DEBUG || BuildConfig.VERSION_NAME != "0.0.3") {
-            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         model = ViewModelProvider(this)[ClientViewModel::class.java]
         setContent {
             val colors = if (isSystemInDarkTheme()) darkColorScheme(
@@ -76,7 +73,7 @@ class MainActivity : ComponentActivity() {
             )
             MaterialTheme(colorScheme = colors) {
                 val state by model.state.collectAsState()
-                PhemeralScreen(state, model)
+                PhemeralScreen(state, model, window)
             }
         }
     }
@@ -85,7 +82,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun PhemeralScreen(state: ClientUiState, model: ClientViewModel) {
+private fun PhemeralScreen(state: ClientUiState, model: ClientViewModel, appWindow: android.view.Window) {
     val context = LocalContext.current
     var permissionDenied by remember { mutableStateOf(false) }
     var draft by remember(state.privacyEpoch) { mutableStateOf("") }
@@ -110,6 +107,12 @@ private fun PhemeralScreen(state: ClientUiState, model: ClientViewModel) {
     }
     var requested by remember(state.phase, state.foreground) { mutableStateOf(Page.HOME) }
     val page = state.page(requested)
+    val capture = page.demoCaptureAllowed(BuildConfig.VERSION_NAME, BuildConfig.DEBUG)
+    androidx.compose.runtime.DisposableEffect(appWindow, capture) {
+        if (capture) appWindow.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        else appWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { appWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+    }
     val confirmed = state.phase == "confirmed"
     val back: () -> Unit = {
         when (page) {
@@ -144,7 +147,7 @@ private fun PhemeralScreen(state: ClientUiState, model: ClientViewModel) {
                     Page.STATUS -> Text(if (state.foreground) state.notice else "Phemeral")
                     Page.ABOUT -> SafetyInfo()
                     Page.HOME -> {
-                        Text("Experimental · Test data only", style = MaterialTheme.typography.labelLarge)
+                        Text(if (capture) "Demo · Screen capture enabled · Test data only" else "Experimental · Test data only", style = MaterialTheme.typography.labelLarge)
                         when (state.phase) {
                             "confirmed" -> ListItem(
                                 headlineContent = { Text(state.peerName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
