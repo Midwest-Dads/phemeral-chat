@@ -60,3 +60,20 @@ fn boundaries() {
     assert!(decode(&[255; FRAME]).is_none());
     assert!(Header::parse(&[0; WIRE - 1]).is_none());
 }
+
+/// PHR1 transport plaintext types for PHO3 pairs. The random XChaCha nonce
+/// doubles as the opaque message id. Relay never needs the PHM0 header.
+pub mod mail {
+    pub const PUT:u8=0xa0;
+    pub const FETCH:u8=0xa1;
+    pub const ACK_NEXT:u8=0xa2;
+    pub const STORED:u8=0xa3;
+    pub const PAGE:u8=0xa4;
+    pub const CHANGED:u8=0xa5;
+    pub const FREEZE:u8=0xa6;
+    pub const FROZEN:u8=0xa7;
+    pub const BLOCKED:u8=0xa8;
+    pub const ID:usize=24;
+    pub const SIZE:usize=ID+super::WIRE+16;
+    pub const BATCH:usize=4;
+}

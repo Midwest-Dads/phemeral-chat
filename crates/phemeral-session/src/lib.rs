@@ -6,6 +6,7 @@ use snow::{Builder, HandshakeState, TransportState};
 use std::time::{Duration, Instant};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+pub use phemeral_protocol::mail;
 pub const MAX_PACKET: usize = 1024;
 pub const DESCRIPTOR_LEN: usize = 109;
 pub const HELLO_LEN: usize = DESCRIPTOR_LEN + 1 + 32;

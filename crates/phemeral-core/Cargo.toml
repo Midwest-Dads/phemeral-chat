@@ -9,6 +9,7 @@ default = ["headless"]
 headless = []
 
 [dependencies]
+chacha20poly1305 = "0.11"
 phemeral-session = { path = "../phemeral-session" }
 zeroize = { version = "1", features = ["derive"] }
 phemeral-optical={path="../phemeral-optical"}
