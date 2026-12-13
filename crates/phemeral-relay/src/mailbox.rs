@@ -25,44 +25,74 @@ impl Mailbox {
             .await
     }
     pub async fn handle(&self, route: [u8; 32], role: u8, request: Vec<u8>) -> Result<Vec<u8>, ()> {
-        self.0.call(move |c| {
- const INSERT:&str="INSERT INTO mail SELECT ?1,?2,?3,?4,?5,unixepoch()+86400
+        self.0
+            .call(move |c| {
+                const INSERT: &str = "INSERT INTO mail SELECT ?1,?2,?3,?4,?5,unixepoch()+86400
     WHERE (SELECT count(*) FROM mail)<50000
     AND NOT EXISTS(SELECT 1 FROM mail WHERE route=?1 AND sender=2)
     AND (SELECT count(*) FROM mail WHERE route=?1 AND sender=?2 AND body IS NOT NULL)<100";
- const FREEZE_ROUTE:&str="INSERT OR REPLACE INTO mail SELECT ?1,2,X'',X'',NULL,unixepoch()+86400
+                const FREEZE_ROUTE: &str =
+                    "INSERT OR REPLACE INTO mail SELECT ?1,2,X'',X'',NULL,unixepoch()+86400
     WHERE (SELECT count(*) FROM mail)<50000
     AND NOT EXISTS(SELECT 1 FROM mail WHERE route=?1 AND body IS NOT NULL)";
- let tx=c.transaction()?;
- tx.execute("DELETE FROM mail WHERE expires<=unixepoch()",[])?;
- let mut out=vec![BLOCKED];
- match request.as_slice(){
- [PUT,body @ ..] if body.len()==SIZE=>{
- let id=&body[..ID]; let digest=hash(body);
- let query="SELECT digest FROM mail WHERE route=? AND sender=? AND id=?";
-let prior:Option<Vec<u8>>=tx.query_row(query,params![route,role,id],|row|row.get(0)).optional()?;
- let accepted=if let Some(old)=prior{old==digest}else{
- tx.execute(INSERT,params![route,role,id,digest,body])?==1};
- if accepted {out=vec![STORED];out.extend(id);}
- }
- [FETCH]|[ACK_NEXT,..]=>{
- let ids=&request[1..];
- if ids.len()>ID*BATCH || !ids.len().is_multiple_of(ID) || (request[0]==ACK_NEXT && ids.is_empty()){return Ok(None);}
- let clear="UPDATE mail SET body=NULL WHERE route=? AND sender=? AND id=?";
- for id in ids.chunks_exact(ID){tx.execute(clear,params![route,1-role,id])?;}
- out=vec![PAGE];
- let mut stmt=tx.prepare("SELECT body FROM mail WHERE route=? AND sender=?
- AND body IS NOT NULL ORDER BY rowid LIMIT ?")?;
- for row in stmt.query_map(params![route,1-role,BATCH],|r|r.get::<_,Vec<u8>>(0))?{out.extend(row?);}
- }
- // A short-lived barrier serializes an in-person top-up against concurrent deposits.
- [FREEZE] if role==0=>{
- if tx.execute(FREEZE_ROUTE,[route])?==1 {out=vec![FROZEN];}
- }
- _=>return Ok(None)
- }
- tx.commit()?;Ok(Some(out))
- }).await.map_err(|_|())?.ok_or(())
+                let tx = c.transaction()?;
+                tx.execute("DELETE FROM mail WHERE expires<=unixepoch()", [])?;
+                let mut out = vec![BLOCKED];
+                match request.as_slice() {
+                    [PUT, body @ ..] if body.len() == SIZE => {
+                        let id = &body[..ID];
+                        let digest = hash(body);
+                        let query = "SELECT digest FROM mail WHERE route=? AND sender=? AND id=?";
+                        let prior: Option<Vec<u8>> = tx
+                            .query_row(query, params![route, role, id], |row| row.get(0))
+                            .optional()?;
+                        let accepted = if let Some(old) = prior {
+                            old == digest
+                        } else {
+                            tx.execute(INSERT, params![route, role, id, digest, body])? == 1
+                        };
+                        if accepted {
+                            out = vec![STORED];
+                            out.extend(id);
+                        }
+                    }
+                    [FETCH] | [ACK_NEXT, ..] => {
+                        let ids = &request[1..];
+                        if ids.len() > ID * BATCH
+                            || !ids.len().is_multiple_of(ID)
+                            || (request[0] == ACK_NEXT && ids.is_empty())
+                        {
+                            return Ok(None);
+                        }
+                        let clear = "UPDATE mail SET body=NULL WHERE route=? AND sender=? AND id=?";
+                        for id in ids.chunks_exact(ID) {
+                            tx.execute(clear, params![route, 1 - role, id])?;
+                        }
+                        out = vec![PAGE];
+                        let mut stmt = tx.prepare(
+                            "SELECT body FROM mail WHERE route=? AND sender=?
+ AND body IS NOT NULL ORDER BY rowid LIMIT ?",
+                        )?;
+                        for row in stmt.query_map(params![route, 1 - role, BATCH], |r| {
+                            r.get::<_, Vec<u8>>(0)
+                        })? {
+                            out.extend(row?);
+                        }
+                    }
+                    // A short-lived barrier serializes an in-person top-up against concurrent deposits.
+                    [FREEZE] if role == 0 => {
+                        if tx.execute(FREEZE_ROUTE, [route])? == 1 {
+                            out = vec![FROZEN];
+                        }
+                    }
+                    _ => return Ok(None),
+                }
+                tx.commit()?;
+                Ok(Some(out))
+            })
+            .await
+            .map_err(|_| ())?
+            .ok_or(())
     }
 }
 #[cfg(test)]

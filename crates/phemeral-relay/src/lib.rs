@@ -275,12 +275,18 @@ struct Registration {
 }
 impl Registration {
     async fn mail(&self, plain: Vec<u8>) -> Result<Vec<u8>, ()> {
-        let db=self.relay.0.mailbox.as_ref().ok_or(())?;
-        let response=db.handle(self.id,self.role as u8,plain).await?;
-        if response[0]==mail::STORED {
-            let routes=self.relay.0.routes.lock().unwrap();
-            if let Some(other)=routes.0.get(&self.id).and_then(|p|p[1-self.role].as_ref())
-              && other.outgoing.try_send(vec![mail::CHANGED]).is_err(){other.cancel.send_replace(true);}
+        let db = self.relay.0.mailbox.as_ref().ok_or(())?;
+        let response = db.handle(self.id, self.role as u8, plain).await?;
+        if response[0] == mail::STORED {
+            let routes = self.relay.0.routes.lock().unwrap();
+            if let Some(other) = routes
+                .0
+                .get(&self.id)
+                .and_then(|p| p[1 - self.role].as_ref())
+                && other.outgoing.try_send(vec![mail::CHANGED]).is_err()
+            {
+                other.cancel.send_replace(true);
+            }
         }
         Ok(response)
     }
