@@ -201,6 +201,31 @@ class ClientRepositoryTest {
         }
     }
 
+    @Test fun settingsBeforeFirstChatAndSubsequentEditsOnlyAffectNewExchanges() {
+        repository(true).use { repo ->
+            repo.profile(store("profile", true), "a")
+            val read = { repo.profile(store("profile", false)) }
+            val id = repo.add()
+            var sent: String? = null
+            val apply: (String) -> Unit = { sent = it }
+            assertTrue(preparePairingName("unpaired", read, apply))
+            assertTrue(sent == "a")
+            repo.profile(store("profile", false), "b")
+            for (phase in listOf("display_offer", "display_reply", "confirmed")) {
+                assertTrue(preparePairingName(phase, { error("unexpected read") }, apply))
+                assertTrue(sent == "a")
+            }
+            assertTrue(preparePairingName("unpaired", read, apply))
+            assertTrue(sent == "b")
+            repo.profile(store("profile", false), "")
+            assertTrue(preparePairingName("unpaired", read, apply))
+            assertTrue(sent == "")
+            assertTrue(repo.ids.single() == id)
+            assertFalse(preparePairingName("unpaired", { throw IOException() }, { fail() }))
+        }
+        repository(false).use { assertTrue(it.profile(store("profile", false)).isEmpty()) }
+    }
+
     @Test fun installationProfileIsIndependentOfRelationships() {
         repository(true).use { repo ->
             repo.add()

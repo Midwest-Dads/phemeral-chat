@@ -29,6 +29,13 @@ Internal architecture/source review was performed through the existing project c
 | Recovery might retain compromised old pads | Explicit deletion/new store and completely fresh pairing, not normal replenishment |
 | Encrypted storage cannot independently detect privileged valid rollback | Explicitly excluded threat; backup/transfer disabled, detected inconsistency fails closed, no fallback to old copies |
 
+## Username acceptance (two disposable test phones)
+
+- [ ] Before creating a chat, save a synthetic username in **Chats → Settings → Username** on one phone. Leave the other blank. Restart and confirm persistence.
+- [ ] Pair privately without a username prompt. Confirm the named and **Peer** titles in the list and chat. Tap the title to rename locally, then erase the nickname and save to restore the original title. Check the other phone is unchanged.
+- [ ] Change the username after creating an offer; resume and confirm the original name. Verify the next fresh pairing uses the edit. **Clear → Save** and check a new pairing shows **Peer**. Existing titles and IDs must not change.
+- [ ] Use approved test-mode release builds only. Do not record names, messages or optical codes.
+
 ## Automated acceptance matrix
 
 Run on Blacksmith with synthetic material. Final qualification must reference one exact committed candidate without lockfile or formatter mutations.
