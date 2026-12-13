@@ -538,7 +538,10 @@ async fn offline_mail_across_restart() {
     }
     async fn exchange(phone: &mut Phone) -> String {
         let packet = raw(&mut phone.socket).await;
-        let update = phone.client.relay_message(phone.generation, packet).unwrap();
+        let update = phone
+            .client
+            .relay_message(phone.generation, packet)
+            .unwrap();
         for p in update.outbound {
             phone.socket.send(Message::Binary(p.into())).await.unwrap();
         }
@@ -552,9 +555,19 @@ async fn offline_mail_across_restart() {
             .unwrap()
             .unwrap();
         if !freeze {
-            assert!(phone.client.fetch_mail(phone.generation, false).unwrap().is_none());
+            assert!(
+                phone
+                    .client
+                    .fetch_mail(phone.generation, false)
+                    .unwrap()
+                    .is_none()
+            );
         }
-        phone.socket.send(Message::Binary(packet.into())).await.unwrap();
+        phone
+            .socket
+            .send(Message::Binary(packet.into()))
+            .await
+            .unwrap();
     }
     let s = start(&path).await;
     let a = phemeral_ffi::MobileClient::create(Arc::new(Memory::default())).unwrap();

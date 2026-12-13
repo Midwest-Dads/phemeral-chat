@@ -37,7 +37,7 @@ never silently replace keys/state. An unreadable legacy store blocks catalog cha
 installation-scoped conversation key, stable across renames, reconnects, top-ups and restarts. Never use
 names, displayed short labels, row order, network generation or rotating route material for routing.
 Never send the UUID to the peer or relay; the two phones have different local IDs. Future history and
-notification routing must check current membership and reject retired IDs. No message history is added.
+notification routing must check current membership and reject retired IDs. PHO3 unread mail is scoped to that same store, not a separate history database.
 
 Cloud backup and transfer rules exclude app state on legacy/API31+ paths, in addition to
 `allowBackup=false` and `noBackupFilesDir`. These are mitigations, **not privileged anti-rollback**.
@@ -67,9 +67,9 @@ fresh authenticated connection needed to finish confirmation. READY/ACK here is 
 receipt**. Rust, not the UI, gates sends and top-up continuity.
 
 Sending commits consumption before returning ciphertext; receiving commits replay state before
-returning plaintext. Every attempted send is labelled delivery unconfirmed. No automatic resend,
+returning plaintext. Attempted sends are unconfirmed until an optional mailbox acceptance (not a delivery receipt). No automatic resend,
 refund or offline message retry. At most 100 displayed messages per relationship are kept in memory, not saved
-state/history. Password-style, non-autocorrect input is a mitigation, not trust in a compromised
+state/history. Test PHO3 pairs also store bounded encrypted unread text until displayed, plus one sealed outgoing object. Foreground pickup authenticates the relay; opening, resuming and pulling share a per-session fetch gate. Password-style, non-autocorrect input is a mitigation, not trust in a compromised
 keyboard. Neither JVM/native heap scrubbing nor prevention of screenshots on every OEM is claimed.
 
 ## Transport and dependency risk

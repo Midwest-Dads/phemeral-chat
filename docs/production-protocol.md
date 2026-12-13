@@ -2,7 +2,70 @@
 
 Status: implementation contract, **not an independent security approval**. No public deployment or publication is authorized. Legacy PHO0/PHR0 remain synthetic-only and are not production fallbacks. Android is the first application target; iOS has no implemented client.
 
-## Approved product boundary
+## Demo 2 exception: foreground mailbox (test only, not reviewed for release)
+
+The live-only contract below still applies to every PHO1/PHO2 pair and to the default relay.
+For two upgraded test clients **newly** paired using PHO3, the following rules replace live DATA
+and the no-storage rule. No conversion of existing pairs, push, sender-side offline queue,
+background socket, global device identifier, or automatic resend. Dropped, expired or refused
+sends still cost a slot. The provider sees route, direction, timing, opaque IDs and queue depth.
+A malicious relay can lie about storage, discard or delay data, replay, or retain ciphertext.
+Compromise of the current control key exposes outer metadata for that generation. Neither this
+construction nor a green build is independent protocol review.
+
+### Negotiation and object
+
+A PHO3 **offer** uses the PHO2 layout with magic PHO3 (including for an empty name). Reply
+and final use PHO2 encoding, with the exact PHO3 offer hashed and authenticated in their
+transcripts. A changed version fails confirmation. The first offer fixes mode for the relationship;
+PHO1 replenishment does not change it. After each ceremony both phones must connect for fresh
+peer READY as before. Only the resulting durable epoch confirmation survives a disconnect. A
+confirmed device then needs a fresh authenticated relay connection, not live peer presence, to
+send/fetch. Peer DATA is rejected for mailbox pairs, including while both phones are online.
+
+In the existing atomic storage callback, spend and erase a pad slot, produce PHM0 as before, then
+wrap the **entire** PHM0 (including header) with XChaCha20-Poly1305, empty additional data.
+Key = HMAC-SHA256(current independent random optical control key,
+`Phemeral/mailbox/v1\0 || current confirmed-pair commitment || sender role:u8`). Commitment
+binds the exact offer and reply, hence the relationship, authorization epoch and both identities.
+Object = random OS nonce (24 bytes, also opaque ID) || ciphertext || 16-byte tag. The object is
+231 bytes. Save the exact object with the spent ledger before releasing bytes. One upload in flight;
+no retry API. A later explicit send replaces any abandoned uncertain object. Only matching STORED
+clears the object as accepted; **Queued** describes relay acceptance, never peer delivery.
+
+### Relay operations and recovery
+
+Use the existing authenticated PHR1 transport and registration-derived route and role only.
+One byte type followed by these payloads (`phemeral_protocol::mail`):
+
+- `a0 PUT object` → `a3 STORED id` after SQLite commit or `a8 BLOCKED`. An identical object
+  for the same route, sender and ID is idempotent within retention; conflicting bytes fail.
+  `a5 CHANGED` is a hint to a connected recipient, not a receipt.
+- `a1 FETCH` → `a4 PAGE` plus zero to four whole opposite-direction objects in insertion order.
+  Authenticate the outer layer, check PHM0 and its unused slot, atomically persist unread text,
+  replay ledger and slot erasure for the page. Previously spent authenticated duplicates produce
+  no new text. Only then `a2 ACK_NEXT` plus one to four IDs clears those bodies and returns the
+  next PAGE. Empty PAGE ends the fetch. A crash before acknowledgment just causes redelivery.
+  Invalid objects or an overfull local unread inbox abort the page without acknowledgment. Open
+  the conversation to display unread messages, then retry. Corrupt queued mail may block pickup
+  until expiry. This is intentionally fail-closed.
+- Before replenishing, the original displayer requests `a6 FREEZE`. In a transaction, require both
+  directions empty and block new deposits to this route for 24 hours (`a7 FROZEN`, otherwise
+  `a8 BLOCKED`). Start the new offer only on this connection after success. Finish in person
+  immediately: a lost response can pause sends, and a peer left on the old route after the barrier
+  expires can still spend slots sending to an abandoned route. This is not revocation.
+
+For an **isolated test** relay only, supply `PHEMERAL_MAILBOX_DB` as an absolute file path on a
+private writable persistent volume owned by the relay UID, e.g. `/mail/queue.sqlite`. One instance,
+no backups/snapshots or payload logs. Omit to retain live-only behavior. Database open errors fail
+startup. SQLite DELETE journal, FULL synchronous, secure_delete, 16,384-page database limit;
+provision extra room for transient journals. Maximum 100 unacknowledged per route/direction,
+50,000 total rows including digest-only dedup records and freeze barriers. Deadlines use relay UTC
+seconds, 24h from first acceptance, never extended by duplicate PUT. Expired rows are excluded
+and purged on operation, startup and every 30s while running. Offline disks, clock rollback and
+flash remnants preclude a physical deletion deadline. Local retirement does not purge the relay.
+
+## Live-only product boundary
 
 No accounts, directory, names on the server, global device identity, durable relay registry, offline queue or message history. Both endpoints must be online. Credentials are relationship-local and independent of pads, message authentication keys and pairing-control secrets. Device loss or suspected compromise requires physical re-pairing on trusted devices. Normal authorization rotation accompanies in-person replenishment. Old unused message allocations are preserved, never reset.
 
