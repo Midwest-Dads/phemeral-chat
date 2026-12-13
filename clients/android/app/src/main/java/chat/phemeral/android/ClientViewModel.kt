@@ -179,6 +179,9 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
         if (ticket == null || scan == null || !valid(ticket) || scan.owner !== ticket.owner || mutableState.value.scanTicket !== scan) return false
         return user(ticket, Command.ScanReset(scan, scanEpoch.incrementAndGet()))
     }
+    internal fun closeCode(displayed: List<ByteArray>) {
+        mutableState.update { if (it.frames === displayed) it.copy(frames = emptyList()) else it }
+    }
     internal fun redisplay(ticket: ActionTicket?) = user(ticket, Command.Redisplay)
     internal fun connect(ticket: ActionTicket?) = user(ticket, Command.Connect)
     internal fun disconnect(ticket: ActionTicket?) {
@@ -270,7 +273,7 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
                 } else refresh("Username not updated. Check your saved name before pairing.")
             }
             is Command.Begin -> if (foreground.get()) {
-                require(command.alice in 1..399 && command.bob in 1..399 && command.alice + command.bob <= 400)
+                require(validAllocation(command.alice, command.bob))
                 stopForPairing()
                 mutableState.update { it.copy(busy = true) }
                 val frames = client().beginPairing(command.alice.toUShort(), command.bob.toUShort())

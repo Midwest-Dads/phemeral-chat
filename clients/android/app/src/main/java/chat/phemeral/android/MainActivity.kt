@@ -7,6 +7,18 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -24,14 +36,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -56,14 +60,21 @@ class MainActivity : ComponentActivity() {
     private lateinit var model: ClientViewModel
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         // Only the 0.0.3 demo release permits screen recording.
         if (BuildConfig.DEBUG || BuildConfig.VERSION_NAME != "0.0.3") {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
         model = ViewModelProvider(this)[ClientViewModel::class.java]
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFB8F4D0), background = Color(0xFF101A19),
-                surface = Color(0xFF1C2926), onSurface = Color(0xFFE5EEE8))) {
+            val colors = if (isSystemInDarkTheme()) darkColorScheme(
+                primary = Color(0xFFADC6FF), onPrimary = Color(0xFF002E69), surface = Color(0xFF111318),
+                surfaceContainer = Color(0xFF20232A), surfaceVariant = Color(0xFF353941)
+            ) else lightColorScheme(
+                primary = Color(0xFF245BC5), onPrimary = Color.White, surface = Color(0xFFFAFAFC),
+                surfaceContainer = Color(0xFFEEF1F7), surfaceVariant = Color(0xFFE3E8F0)
+            )
+            MaterialTheme(colorScheme = colors) {
                 val state by model.state.collectAsState()
                 PhemeralScreen(state, model)
             }
@@ -78,8 +89,6 @@ private fun PhemeralScreen(state: ClientUiState, model: ClientViewModel) {
     val context = LocalContext.current
     var permissionDenied by remember { mutableStateOf(false) }
     var draft by remember(state.privacyEpoch) { mutableStateOf("") }
-    var aliceCount by remember { mutableStateOf("5") }
-    var bobCount by remember { mutableStateOf("5") }
     var editingPeer by remember(state.privacyEpoch, state.actions) { mutableStateOf<Boolean?>(null) }
     var confirmDelete by remember(state.privacyEpoch) { mutableStateOf<ActionTicket?>(null) }
     var confirmNew by remember(state.privacyEpoch) { mutableStateOf<ActionTicket?>(null) }
@@ -90,7 +99,6 @@ private fun PhemeralScreen(state: ClientUiState, model: ClientViewModel) {
         pendingScan = null
         if (granted && ticket != null) model.startScanner(ticket)
     }
-    val sendEnabled = state.foreground && state.peerReady && !state.busy && state.remaining > 0u && draft.isNotEmpty()
     val canOperate = state.initialized && !state.fatal && !state.busy && state.foreground && state.actions != null
     val startScan = {
         val ticket = model.scanTicket(state.actions)
@@ -100,125 +108,139 @@ private fun PhemeralScreen(state: ClientUiState, model: ClientViewModel) {
         }
         Unit
     }
-    val submit = { if (sendEnabled && model.send(state.actions, draft)) draft = ""; Unit }
-
-    LazyColumn(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding().imePadding().padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item {
-            Text("PHEMERAL", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-            if (state.phase == "confirmed") {
-                TextButton(enabled = canOperate, onClick = { editingPeer = true }) {
-                    Text(state.peerName, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.headlineMedium)
-                }
-                Text("Tap to rename on this phone · Names are not verified", style = MaterialTheme.typography.labelMedium)
-            } else Text("Privacy starts in person.", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.headlineMedium)
+    var requested by remember(state.phase, state.foreground) { mutableStateOf(Page.HOME) }
+    val page = state.page(requested)
+    val confirmed = state.phase == "confirmed"
+    val back: () -> Unit = {
+        when (page) {
+            Page.SCAN -> model.resetScanner(state.actions, state.scanTicket)
+            Page.CODE -> { requested = Page.HOME; model.closeCode(state.frames) }
+            Page.DETAILS -> requested = Page.CHAT
+            Page.PAIR -> requested = if (confirmed) Page.DETAILS else Page.HOME
+            else -> requested = Page.HOME
         }
-        item {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Application review candidate", style = MaterialTheme.typography.titleMedium)
-                    Text("Not independently security reviewed or physically qualified. Use harmless test data only.")
-                    Text("Pair privately with the intended person. Recording the pad QR exchange can expose messages. Screen-capture protection cannot stop an external camera.")
-                    Text("No accounts, cloud recovery, offline queue or saved message history. No protection against a compromised phone or privileged valid-snapshot rollback.")
-                    Text(if (BuildConfig.RELAY_ENDPOINT.isEmpty()) "Networking disabled · no test relay configured" else if (BuildConfig.TEST_RELAY) "Test relay configuration · production service blocked" else "Explicit production-origin configuration · not a qualification approval",
-                        style = MaterialTheme.typography.labelMedium)
-                }
+    }
+    val nested = page != Page.HOME && page != Page.STATUS
+    BackHandler(enabled = nested, onBack = back)
+    Surface(Modifier.fillMaxSize()) {
+        Column(Modifier.systemBarsPadding().imePadding()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (nested) IconButton(onClick = back) { Icon(painterResource(R.drawable.nav_back), "Back") }
+                if (page == Page.CHAT) PeerIcon()
+                Text(if (page == Page.CHAT) state.peerName else page.title,
+                    Modifier.weight(1f).padding(8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleLarge)
+                if (page == Page.HOME) TextButton(onClick = { requested = Page.ABOUT }) { Text("About") }
+                if (page == Page.CHAT) TextButton(onClick = { requested = Page.DETAILS }) { Text("Details") }
             }
-        }
-        item {
-            Text(phaseTitle(state), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
-            Text(state.connection, color = MaterialTheme.colorScheme.onSurface)
-            Text(state.notice, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (state.initialized) Text("${state.remaining} sends remaining", color = MaterialTheme.colorScheme.primary)
-            if (state.phase == "confirmed" && state.remaining == 0uL) Text("Send capacity exhausted. No encryption fallback. Meet in person to replenish.", color = MaterialTheme.colorScheme.onSurface)
-        }
-        if (canOperate && state.phase != "deleted") {
-            if (state.phase == "unpaired" || state.phase == "confirmed") item {
-                OutlinedTextField(value = state.username, onValueChange = {}, readOnly = true, singleLine = true,
-                    label = { Text("My username (optional)") }, modifier = Modifier.fillMaxWidth(),
-                    trailingIcon = { TextButton(enabled = !state.scanner, onClick = { editingPeer = false }) { Text("Edit") } })
-                Text(if (state.phase == "unpaired") "Shared with the other phone when you pair." else "Changes apply to future pairings only.")
-                if (state.profileUnavailable) Text("Profile storage unavailable. Check the name shown before pairing.", color = MaterialTheme.colorScheme.error)
-            }
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = startScan) { Text("Scan nearby exchange") }
-                }
-                if (permissionDenied) Text("Camera permission denied. Enable it in Android settings or request again. No gallery or upload fallback.")
-            }
-            if (state.phase == "confirmed" && state.needsPeerConfirmation) item {
-                Text("Finish this exchange before replenishing. Redisplay the final if needed, then connect both phones for fresh authenticated peer confirmation.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (state.phase == "unpaired" || (state.role == 0 && state.phase == "confirmed" && !state.needsPeerConfirmation)) item {
-                Card {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(if (state.phase == "unpaired") "Start as original displayer" else "Replenish in person + rotate authorization")
-                        Text("Only the original displayer starts replenishment. Existing unused allocations are preserved. Both phones must complete the new private exchange.")
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(aliceCount, { if (it.length <= 3 && it.all(Char::isDigit)) aliceCount = it }, Modifier.weight(1f),
-                                label = { Text("Displayer sends") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                            OutlinedTextField(bobCount, { if (it.length <= 3 && it.all(Char::isDigit)) bobCount = it }, Modifier.weight(1f),
-                                label = { Text("Peer sends") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+            if (page == Page.CHAT) {
+                Conversation(state, draft, { draft = it }, {
+                    if (canOperate && state.canSend(draft) && model.send(state.actions, draft)) draft = ""
+                }, { model.connect(state.actions) }, { model.disconnect(state.actions) }, { requested = Page.DETAILS })
+            } else Column(Modifier.fillMaxWidth().verticalScroll(remember(page) { ScrollState(0) }).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                when (page) {
+                    Page.STATUS -> Text(if (state.foreground) state.notice else "Phemeral")
+                    Page.ABOUT -> SafetyInfo()
+                    Page.HOME -> {
+                        Text("Experimental · Test data only", style = MaterialTheme.typography.labelLarge)
+                        when (state.phase) {
+                            "confirmed" -> ListItem(
+                                headlineContent = { Text(state.peerName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                leadingContent = { PeerIcon() }, supportingContent = { Text("${state.remaining} sends left") },
+                                modifier = Modifier.clickable { requested = Page.CHAT })
+                            "deleted" -> {
+                                Text("Relationship retired on this phone only. Ask the other person to retire it too. If compromised, pair again on trusted phones.")
+                                Button(enabled = canOperate, onClick = { confirmNew = state.actions }) { Text("Start fresh") }
+                            }
+                            else -> {
+                                val first = state.phase == "unpaired"
+                                PeerIcon()
+                                Text(if (first) "Pair two phones in person to start chatting." else "Your exchange is saved. Finish it with the same person.")
+                                Button(enabled = canOperate, onClick = { requested = Page.PAIR }) {
+                                    Text(if (first) "Pair in person" else "Resume pairing")
+                                }
+                            }
                         }
-                        val alice = aliceCount.toIntOrNull() ?: 0
-                        val bob = bobCount.toIntOrNull() ?: 0
-                        Button(enabled = alice in 1..399 && bob in 1..399 && alice + bob <= 400,
-                            onClick = { model.begin(state.actions, alice, bob) }) { Text("Create private optical offer") }
+                    }
+                    Page.DETAILS -> {
+                        PeerIcon()
+                        Text(state.peerName, style = MaterialTheme.typography.titleLarge)
+                        Text("Names are not verified. ${state.remaining} sends left.")
+                        TextButton(enabled = canOperate, onClick = { editingPeer = true }) { Text("Rename on this phone") }
+                        Text(state.connection)
+                        if (state.connection != "Offline") TextButton(onClick = { model.disconnect(state.actions) }) { Text("Disconnect") }
+                        TextButton(onClick = { requested = Page.PAIR }) { Text("Manage in-person exchange") }
+                    }
+                    Page.PAIR -> {
+                        if (confirmed) {
+                            Text("Starting a scan, showing a code or replenishing disconnects this chat and clears messages and drafts.")
+                            Text(when {
+                                state.needsPeerConfirmation -> "Finish the exchange on both phones and connect before replenishing."
+                                state.role == 0 -> "Add sends in person. Unused sends are preserved and authorization rotates."
+                                else -> "Ask the person who showed the first code to start replenishment. Scan their code here."
+                            })
+                        } else if (state.phase == "unpaired") Text("One phone shows a code. The other scans it.")
+                        Text("Pair privately with the intended person. Recording codes can expose messages. Never photograph or share them.")
+                    }
+                    Page.CODE -> {
+                        Text(when (state.phase) {
+                            "display_offer" -> "1 of 3 · Show your code, then scan their reply."
+                            "display_reply" -> "2 of 3 · Show your reply, then scan their final code."
+                            else -> "3 of 3 · Keep this open until they scan the final code."
+                        })
+                        QrCarousel(state.frames)
+                        if (confirmed) Button(onClick = { requested = Page.CHAT; model.closeCode(state.frames) }) { Text("Open chat") }
+                    }
+                    Page.SCAN -> {
+                        Text(when (state.phase) {
+                            "display_offer" -> "2 of 3 · Scan their reply"
+                            "display_reply" -> "3 of 3 · Scan the final code"
+                            else -> "1 of 3 · Scan their first code"
+                        })
+                        state.scanTicket?.let { ticket ->
+                            CameraScanner(Modifier.fillMaxWidth().height(280.dp), ticket,
+                                { model.scan(ticket, it) }, { model.cameraUnavailable(ticket) })
+                        }
+                        Text("${state.scanned} / ${state.scanTotal} frames")
+                        OutlinedButton(onClick = back) { Text("Stop and clear partial scan") }
+                    }
+                    Page.CHAT -> Unit
+                }
+                if ((page == Page.PAIR && state.phase == "unpaired") || page == Page.DETAILS) {
+                    OutlinedTextField(value = state.username, onValueChange = {}, readOnly = true, singleLine = true,
+                        label = { Text("My username (optional)") }, modifier = Modifier.fillMaxWidth(),
+                        trailingIcon = { TextButton(enabled = canOperate, onClick = { editingPeer = false }) { Text("Edit") } })
+                    Text(if (confirmed) "Changes apply to future pairings only." else "Shared with the other phone when you pair.")
+                    if (state.profileUnavailable) Text("Profile storage unavailable. Check the name before pairing.", color = MaterialTheme.colorScheme.error)
+                }
+                if (page == Page.PAIR) {
+                    if (state.canStartExchange) Allocation(confirmed, canOperate) { a, b -> model.begin(state.actions, a, b) }
+                    if (state.phase == "display_offer" || state.phase == "display_reply" || (confirmed && state.role == 0)) {
+                        TextButton(enabled = canOperate, onClick = { model.redisplay(state.actions) }) {
+                            Text(if (confirmed) "Show final code again" else "Show saved code")
+                        }
+                    }
+                }
+                if (page == Page.PAIR || (page == Page.CODE && !confirmed)) {
+                    OutlinedButton(enabled = canOperate, onClick = startScan, modifier = Modifier.fillMaxWidth()) {
+                        Text(when (state.phase) {
+                            "display_offer" -> "Scan their reply"
+                            "display_reply" -> "Scan final code"
+                            else -> "Scan a code"
+                        })
+                    }
+                    if (permissionDenied) Text("Camera permission denied. Try again or allow camera access in Android settings.")
+                }
+                if (page == Page.DETAILS || page == Page.PAIR || page == Page.SCAN) {
+                    Text(state.notice, style = MaterialTheme.typography.bodySmall)
+                    if (page != Page.SCAN) TextButton(enabled = canOperate, onClick = { confirmDelete = state.actions }) {
+                        Text("Retire relationship", color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
-            if (state.phase == "display_offer" || state.phase == "display_reply" || (state.phase == "confirmed" && state.role == 0)) item {
-                Button(onClick = { model.redisplay(state.actions) }) { Text(if (state.phase == "confirmed") "Redisplay saved final confirmation" else "Redisplay saved exchange") }
-            }
         }
-        if (state.scanner && state.foreground && !state.fatal) item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                state.scanTicket?.let { ticket ->
-                    CameraScanner(Modifier.fillMaxWidth().height(280.dp), ticket, { model.scan(ticket, it) }, { model.cameraUnavailable(ticket) })
-                }
-                Text("Scan progress: ${state.scanned} / ${state.scanTotal}", color = MaterialTheme.colorScheme.onSurface)
-                TextButton(onClick = { model.resetScanner(state.actions, state.scanTicket) }) { Text("Stop / clear partial scan only") }
-            }
-        }
-        if (state.frames.isNotEmpty() && state.foreground && !state.fatal) item { QrCarousel(state.frames) }
-        if (state.phase == "confirmed" && !state.fatal) {
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = canOperate && BuildConfig.RELAY_ENDPOINT.isNotEmpty() && state.connection == "Offline", onClick = { model.connect(state.actions) }) { Text("Connect securely") }
-                    TextButton(enabled = canOperate, onClick = { model.disconnect(state.actions) }) { Text("Disconnect") }
-                }
-                Text("Only fresh authenticated peer readiness enables sending. Relay presence is not identity or delivery proof.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            item {
-                OutlinedTextField(value = draft, onValueChange = { if (it.toByteArray(Charsets.UTF_8).size <= 126) draft = it },
-                    modifier = Modifier.fillMaxWidth(), label = { Text("Message · ${draft.toByteArray(Charsets.UTF_8).size}/126 bytes") },
-                    enabled = canOperate && state.peerReady && state.remaining > 0u,
-                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { submit() }))
-                Button(enabled = sendEnabled, onClick = submit) { Text("Use one slot · delivery unconfirmed") }
-                Text("Messages stay in memory only and disappear when this screen backgrounds. No automatic retry or spent-slot refund.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        items(state.messages) { line ->
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp)) {
-                    Text(if (line.outgoing) "You" else state.peerName, maxLines = 1, style = MaterialTheme.typography.titleSmall)
-                    Text(if (line.outgoing) "Delivery unconfirmed" else "Authenticated incoming message", style = MaterialTheme.typography.labelMedium)
-                    Text(line.text)
-                }
-            }
-        }
-        if (canOperate && state.phase != "deleted") item {
-            TextButton(onClick = { confirmDelete = state.actions }) { Text("Delete / retire this relationship") }
-        }
-        if (canOperate && state.phase == "deleted") item {
-            Text("The relay has no persistent revocation database. Tell the other person to retire the old relationship too. Suspected compromise requires trusted phones and in-person re-pairing.", color = MaterialTheme.colorScheme.onSurface)
-            Button(onClick = { confirmNew = state.actions }) { Text("Create a new empty relationship") }
-        }
-        item { Text("Phemeral ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · Android 9+ · arm64", style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
     editingPeer?.let { peer ->
         var value by remember(peer) { mutableStateOf(if (peer) state.peerName else state.username) }
@@ -250,15 +272,6 @@ private fun PhemeralScreen(state: ClientUiState, model: ClientViewModel) {
         dismissButton = { TextButton(onClick = { confirmNew = null }) { Text("Cancel") } }) }
 }
 
-private fun phaseTitle(state: ClientUiState): String = when (state.phase) {
-    "opening" -> "Opening protected state"
-    "unpaired" -> "Not paired"
-    "display_offer" -> "Pairing pending · offer saved"
-    "display_reply" -> "Pairing pending · reply saved"
-    "confirmed" -> if (state.peerReady) "Confirmed · authenticated peer ready" else "Locally confirmed · sending unavailable"
-    "deleted" -> "Relationship retired"
-    else -> "Unavailable · no automatic reset"
-}
 
 @Composable
 private fun QrCarousel(frames: List<ByteArray>) {
@@ -279,5 +292,101 @@ private fun QrCarousel(frames: List<ByteArray>) {
             TextButton(onClick = { playing = false; index = (index + 1) % frames.size }) { Text("Next") }
         }
         Text("No sharing or gallery export. Repeated frames are expected; the scanner assembles and verifies them.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun PeerIcon() {
+    Image(painterResource(R.drawable.peer), contentDescription = null, modifier = Modifier.size(40.dp))
+}
+
+@Composable
+private fun SafetyInfo() {
+    Text("Experimental · Use harmless test data only. Not independently security reviewed or physically qualified.")
+    Text("Recording codes can expose messages. Screen-capture protection cannot stop an external camera.")
+    Text("No accounts, cloud recovery, offline queue or saved message history. No protection against a compromised phone or privileged valid-snapshot rollback.")
+    Text(when {
+        BuildConfig.RELAY_ENDPOINT.isEmpty() -> "Networking disabled · no test relay configured"
+        BuildConfig.TEST_RELAY -> "Test relay · production service blocked"
+        else -> "Explicit production-origin configuration · not a qualification approval"
+    })
+    Text("Phemeral ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · Android 9+ · arm64")
+}
+
+@Composable
+private fun Allocation(replenish: Boolean, enabled: Boolean, begin: (Int, Int) -> Unit) {
+    var first by remember { mutableStateOf("5") }
+    var second by remember { mutableStateOf("5") }
+    val a = first.toIntOrNull() ?: 0
+    val b = second.toIntOrNull() ?: 0
+    val valid = validAllocation(a, b)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val numeric = KeyboardOptions(keyboardType = KeyboardType.Number)
+        OutlinedTextField(first, { if (it.length <= 3 && it.all(Char::isDigit)) first = it }, Modifier.weight(1f),
+            label = { Text("Your sends") }, singleLine = true, keyboardOptions = numeric)
+        OutlinedTextField(second, { if (it.length <= 3 && it.all(Char::isDigit)) second = it }, Modifier.weight(1f),
+            label = { Text("Their sends") }, singleLine = true, keyboardOptions = numeric)
+    }
+    if (!valid) Text("1–399 each, up to 400 combined", color = MaterialTheme.colorScheme.error)
+    Button(enabled = enabled && valid, onClick = { begin(a, b) }, modifier = Modifier.fillMaxWidth()) {
+        Text(if (replenish) "Replenish in person" else "Show a code")
+    }
+}
+
+@Composable
+private fun Conversation(
+    state: ClientUiState, draft: String, change: (String) -> Unit, send: () -> Unit,
+    connect: () -> Unit, disconnect: () -> Unit, details: () -> Unit
+) {
+    val online = state.connection != "Offline"
+    val enabled = state.actions != null && !state.busy
+    val network = BuildConfig.RELAY_ENDPOINT.isNotEmpty()
+    val remaining = state.remaining
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (!network) "Networking disabled · no relay configured" else state.connection,
+                Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            if (network) TextButton(enabled = enabled, onClick = if (online) disconnect else connect) {
+                Text(if (online) "Disconnect" else "Connect")
+            }
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), reverseLayout = true,
+            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom)) {
+            items(state.messages.asReversed()) { line ->
+                val colors = MaterialTheme.colorScheme
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = if (line.outgoing) Alignment.End else Alignment.Start) {
+                    Text(if (line.outgoing) "You" else state.peerName, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                    Surface(shape = MaterialTheme.shapes.large,
+                        color = if (line.outgoing) colors.primary else colors.surfaceVariant,
+                        contentColor = if (line.outgoing) colors.onPrimary else colors.onSurfaceVariant) {
+                        Text(line.text, Modifier.widthIn(max = 300.dp).padding(horizontal = 16.dp, vertical = 10.dp))
+                    }
+                    Text(if (line.outgoing) "Delivery unconfirmed" else "Authenticated incoming message",
+                        style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            item {
+                Text("Messages clear when the app backgrounds. No offline queue, automatic resend or spent-send refund.",
+                    style = MaterialTheme.typography.bodySmall)
+                if (!state.peerReady) Text("Connect both phones to finish authentication.")
+                Text(state.notice, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        if (remaining == 0uL) {
+            TextButton(onClick = details) { Text("No sends left · Meet in person to replenish") }
+        } else {
+            val bytes = draft.toByteArray(Charsets.UTF_8).size
+            Text("$remaining sends left · $bytes/126 bytes", style = MaterialTheme.typography.labelMedium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(value = draft, onValueChange = {
+                    if (it.toByteArray(Charsets.UTF_8).size <= 126) change(it)
+                }, modifier = Modifier.weight(1f), placeholder = { Text("Message") },
+                    enabled = enabled && state.peerReady, maxLines = 3, shape = MaterialTheme.shapes.extraLarge,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { send() }))
+                Button(enabled = enabled && state.canSend(draft), onClick = send) { Text("Send") }
+            }
+        }
     }
 }
