@@ -19,6 +19,14 @@ class ChatNavigationTest {
     private val paired = ClientUiState(initialized = true, foreground = true, phase = "confirmed",
         peerReady = true, busy = false, remaining = 1uL)
 
+    @Test fun titlesFollowNativeRenameAndResetWithoutExposingBackgroundNames() {
+        assertTrue(chatTitle("", true) == "Peer")
+        for (resolved in listOf("a", "b", "a")) {
+            assertTrue(chatTitle(resolved, true) == resolved)
+            assertTrue(chatTitle(resolved, false) == "Peer")
+        }
+    }
+
     @Test fun routesRespectAuthorityAndPrivacy() {
         assertEquals(Page.CHAT, paired.page(Page.CHAT))
         for (phase in listOf("unpaired", "display_offer", "display_reply", "deleted")) {
@@ -67,11 +75,11 @@ class ChatNavigationTest {
     @Test fun backgroundClearsEveryTranscriptAndOpticalDisplay() {
         val sessions = listOf(paired.receive(listOf("one"), true), paired.receive(listOf("two"), false))
         sessions.forEach { before ->
-            val hidden = before.copy(username = "a", peerName = "b", scanner = true,
+            val hidden = before.copy(peerName = "b", scanner = true,
                 frames = listOf(byteArrayOf(1))).hidden()
             assertTrue(hidden.messages.isEmpty() && hidden.frames.isEmpty())
             assertFalse(hidden.foreground || hidden.scanner || hidden.peerReady || hidden.unread)
-            assertTrue(hidden.username.isEmpty() && hidden.peerName == "Peer")
+            assertTrue(hidden.peerName == "Peer")
             assertTrue(hidden.privacyEpoch > before.privacyEpoch)
             assertEquals(before.remaining, hidden.remaining)
             assertTrue(hidden.receive(listOf("late"), false).messages.isEmpty())

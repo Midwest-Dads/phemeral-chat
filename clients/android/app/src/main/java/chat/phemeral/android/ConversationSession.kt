@@ -30,9 +30,7 @@ internal data class ChatLine(val text: String, val outgoing: Boolean, val queued
     private companion object { val next = AtomicLong() }
 }
 internal data class ClientUiState(
-    val username: String = "",
     val peerName: String = "Peer",
-    val profileUnavailable: Boolean = false,
     val initialized: Boolean = false,
     val fatal: Boolean = false,
     val phase: String = "opening",
@@ -63,11 +61,11 @@ internal class ConversationSession(
     val id: String,
     private val handle: NativeClientHandle,
     worker: CoroutineDispatcher,
-    private val profile: (String?) -> String,
+    private val profile: () -> String,
     private val retired: (ConversationSession) -> Unit,
 ) : AutoCloseable {
     private val selected = AtomicBoolean(false)
-    private val profilePending = AtomicBoolean(false)
+    private val selectionPending = AtomicBoolean(false)
     private val reading = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + worker)
     private val commands = Channel<Command>(32)
@@ -82,7 +80,6 @@ internal class ConversationSession(
     private val actionEpoch = AtomicLong(0)
     private var actionTicket: ActionTicket? = null
     private var nativeGeneration: Pair<NativeClientHandle, ULong>? = null
-    private var username = ""
     private val sync = MailRefresh()
     private var rotation: Pair<ActionTicket, Command.Begin>? = null
     private var wantConnection = false
@@ -101,7 +98,7 @@ internal class ConversationSession(
         data class User(val ticket: ActionTicket, val operation: Command) : Command
         data object Wake : Command
         data object Tick : Command
-        class Name(val peer: Boolean, val value: String) : Command
+        class Rename(val value: String) : Command
         data class Begin(val alice: Int, val bob: Int) : Command
         data class Scan(val ticket: ScanTicket, val generation: ULong, val bytes: ByteArray) : Command
         data class ScanStart(val ticket: ScanTicket) : Command
@@ -152,12 +149,12 @@ internal class ConversationSession(
     }
 
     fun select(value: Boolean) = synchronized(lifecycleLock) {
-        profilePending.set(value)
+        selectionPending.set(value)
         selected.set(value)
         reading.set(false)
         actionEpoch.incrementAndGet()
         scanEpoch.incrementAndGet()
-        mutableState.update { it.copy(username = "", actions = null, scanner = false, scanTicket = null,
+        mutableState.update { it.copy(actions = null, scanner = false, scanTicket = null,
             frames = emptyList(), privacyEpoch = it.privacyEpoch + 1) }
         commands.trySend(Command.Wake)
         Unit
@@ -186,21 +183,15 @@ internal class ConversationSession(
     }
     private fun valid(ticket: ActionTicket): Boolean = alive.get() && ticket.matches(actionEpoch.get(), handle, foreground.get() && selected.get())
     private fun user(ticket: ActionTicket?, command: Command): Boolean = ticket != null && valid(ticket) && submit(Command.User(ticket, command))
-    private fun loadProfile(replacement: String? = null): Boolean {
-        try {
-            username = profile(replacement)
-        } catch (_: Exception) {
-            username = ""
-            handle.setUsername("") // Never silently reuse a stale installation label.
-            mutableState.update { it.copy(profileUnavailable = true) }
-            return false
-        }
-        handle.setUsername(username)
-        mutableState.update { it.copy(profileUnavailable = false) }
-        return true
+    // Read on the same worker as Settings immediately before a fresh offer or scan.
+    // Never send a stale name if the encrypted profile cannot be read.
+    private fun prepareUsername(): Boolean {
+        val ready = preparePairingName(mutableState.value.phase, profile, handle::setUsername)
+        if (!ready) refresh("Username unavailable. Check Settings before pairing.")
+        return ready
     }
-    internal fun saveName(ticket: ActionTicket?, peer: Boolean, value: String) =
-        validLabel(value) && user(ticket, Command.Name(peer, value.trim()))
+    internal fun renamePeer(ticket: ActionTicket?, value: String) =
+        validLabel(value) && user(ticket, Command.Rename(value.trim()))
     internal fun begin(ticket: ActionTicket?, alice: Int, bob: Int) = user(ticket, Command.Begin(alice, bob))
     internal fun scan(ticket: ScanTicket, bytes: ByteArray) {
         val generation = ticket.nativeGeneration.get()
@@ -287,7 +278,7 @@ internal class ConversationSession(
                 if (connection != null && isCurrent(connection)) connection.generation.get()?.let { applyUpdate(connection, client().tick(it)) }
                 else {
                     invalidateNative()
-                    if (foreground.get() && (wantConnection || profilePending.get())) { refresh(); maybeConnect() }
+                    if (foreground.get() && (wantConnection || selectionPending.get())) { refresh(); maybeConnect() }
                 }
             }
             is Command.Opened -> if (isCurrent(command.connection)) {
@@ -334,16 +325,13 @@ internal class ConversationSession(
                 if (!queued) closeConnection(command.connection)
                 refresh(if (queued) "Delivery unconfirmed. Never automatically retried." else "Delivery unconfirmed; the reserved slot is spent.")
             }
-            is Command.Name -> {
-                if (command.peer) {
-                    handle.renamePeer(command.value)
-                    refresh("Name updated on this phone only.")
-                } else if (!mutableState.value.scanner && loadProfile(command.value)) {
-                    refresh("Username saved for future pairings.")
-                } else refresh("Username not updated. Check your saved name before pairing.")
+            is Command.Rename -> {
+                handle.renamePeer(command.value)
+                refresh("Name updated on this phone only.")
             }
             is Command.Begin -> if (foreground.get()) {
                 require(validAllocation(command.alice, command.bob))
+                if (!prepareUsername()) return
                 if (mutableState.value.mailbox) {
                     val connection = active.get()
                     if (actions == null || connection == null || !client().status().canDeposit || sync.active) {
@@ -358,6 +346,7 @@ internal class ConversationSession(
             }
             is Command.ScanStart -> if (currentScan(command.ticket)) {
                 if (!command.ticket.started.compareAndSet(false, true)) return
+                if (!prepareUsername()) return
                 stopForPairing(invalidateScanner = false)
                 command.ticket.nativeGeneration.set(command.ticket.owner.client.resetScanner())
                 synchronized(lifecycleLock) {
@@ -467,7 +456,7 @@ internal class ConversationSession(
         else if (sync.active && !sync.requested) fetchWhenReady(connection)
     }
     private fun refresh(notice: String? = null) {
-        if (selected.get() && profilePending.compareAndSet(true, false)) loadProfile()
+        selectionPending.set(false)
         val status = client().status()
         if (mutableState.value.phase != status.phase) actionEpoch.incrementAndGet()
         val owner = handle
@@ -477,9 +466,8 @@ internal class ConversationSession(
             val ready = foreground.get() && connection?.live?.get() == true && connection.generation.get() == status.networkGeneration &&
                 (if (status.mailbox) status.canDeposit && connection.checked else status.peerReady)
             it.copy(initialized = true, phase = status.phase,
-                username = if (foreground.get() && selected.get() && !profilePending.get()) username else "",
-                peerName = if (foreground.get()) status.peerName.ifBlank { "Peer" } else "Peer", role = status.role.toInt(), remaining = status.remaining,
-                actions = if (foreground.get() && selected.get() && !profilePending.get()) actionTicket else null,
+                peerName = chatTitle(status.peerName, foreground.get()), role = status.role.toInt(), remaining = status.remaining,
+                actions = if (foreground.get() && selected.get() && !selectionPending.get()) actionTicket else null,
                 needsPeerConfirmation = status.needsPeerConfirmation,
                 foreground = foreground.get(), peerReady = ready, busy = rotation != null,
                 mailbox = status.mailbox, disconnected = sync.disconnected,
@@ -574,7 +562,7 @@ internal class ConversationSession(
         finishSync()
         wantConnection = false
         stopCurrentSocket()
-        mutableState.update { it.copy(username = "", peerName = "Peer", initialized = false, fatal = true, busy = false, peerReady = false, scanner = false, scanTicket = null, actions = null,
+        mutableState.update { it.copy(peerName = "Peer", initialized = false, fatal = true, busy = false, peerReady = false, scanner = false, scanTicket = null, actions = null,
             frames = emptyList(), messages = emptyList(), unread = false, phase = "failed", connection = "Disabled",
             notice = "Protected state or native client unavailable. No reset was performed. Close and reopen the app; do not clear data to recover pads.", privacyEpoch = it.privacyEpoch + 1) }
     }

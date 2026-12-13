@@ -1,7 +1,7 @@
 package chat.phemeral.android
 
 internal enum class Page(val title: String) {
-    HOME("Chats"), PAIR("Pair in person"), CODE("Show code"), SCAN("Scan code"),
+    HOME("Chats"), SETTINGS("Settings"), PAIR("Pair in person"), CODE("Show code"), SCAN("Scan code"),
     CHAT("Conversation"), DETAILS("Chat details"), ABOUT("About & safety"), STATUS("Phemeral")
 }
 
@@ -53,7 +53,7 @@ internal fun Directory.label(id: String): String {
 }
 
 internal fun ClientUiState.hidden() = copy(
-    refreshing = false, username = "", peerName = "Peer", foreground = false, peerReady = false, connection = "Offline",
+    refreshing = false, peerName = "Peer", foreground = false, peerReady = false, connection = "Offline",
     scanner = false, scanTicket = null, actions = null, frames = emptyList(), messages = emptyList(),
     unread = false, privacyEpoch = privacyEpoch + 1,
 )

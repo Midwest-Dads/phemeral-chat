@@ -10,6 +10,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal data class Directory(
     val rows: Map<String, ConversationSession?> = emptyMap(),
@@ -48,7 +49,7 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun session(id: String) = repository.handle(id)?.let { owner ->
-        ConversationSession(id, owner, worker, { repository.profile(getApplication<Application>(), it) }) { retired ->
+        ConversationSession(id, owner, worker, { repository.profile(getApplication<Application>()) }) { retired ->
             try {
                 repository.retire(id, owner)
                 synchronized(this) {
@@ -58,6 +59,16 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
                 }
             } catch (_: Exception) { fail() }
         }
+    }
+
+    // Installation-wide, even with zero chats. Do not retain a copy in each row.
+    internal suspend fun username(epoch: Long, replacement: String? = null): String? = withContext(worker) {
+        val current = directory.value
+        if (!current.ready || !current.foreground || current.epoch != epoch || current.creating ||
+            current.selected != null || (replacement != null && !validLabel(replacement))) return@withContext null
+        try {
+            repository.profile(getApplication<Application>(), replacement?.trim())
+        } catch (_: Exception) { null }
     }
 
     @Synchronized internal fun newChat(epoch: Long) {

@@ -61,6 +61,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 
 class MainActivity : ComponentActivity() {
     private lateinit var model: ClientViewModel
@@ -97,26 +99,31 @@ private fun PhemeralScreen(directory: Directory, model: ClientViewModel, appWind
                 model.navigate(selected, null, directory.epoch)
             }
         } else {
-            var about by remember { mutableStateOf(false) }
+            var requested by remember { mutableStateOf(Page.HOME) }
             val page = when {
                 !directory.foreground || !directory.ready -> Page.STATUS
-                about -> Page.ABOUT
-                else -> Page.HOME
+                else -> requested
             }
             val capture = capturePolicy(page, appWindow)
-            BackHandler(enabled = about) { about = false }
+            val back = { requested = if (page == Page.ABOUT) Page.SETTINGS else Page.HOME }
+            BackHandler(enabled = page == Page.SETTINGS || page == Page.ABOUT, onBack = back)
             Surface(Modifier.fillMaxSize()) {
-                Column(Modifier.systemBarsPadding().verticalScroll(remember { ScrollState(0) }).padding(20.dp),
+                Column(Modifier.systemBarsPadding().imePadding().verticalScroll(remember(page) { ScrollState(0) }).padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (page == Page.STATUS) {
                         Text(if (directory.failure) "Protected catalog unavailable. Reopen the app; do not clear data." else "Phemeral")
-                    } else if (about) {
-                        TextButton(onClick = { about = false }) { Text("Back to Chats") }
+                    } else if (page == Page.SETTINGS) {
+                        TextButton(onClick = back) { Text("Back to Chats") }
+                        Text("Settings", style = MaterialTheme.typography.headlineMedium)
+                        UsernameSetting(model, directory.epoch)
+                        TextButton(onClick = { requested = Page.ABOUT }) { Text("About & safety") }
+                    } else if (page == Page.ABOUT) {
+                        TextButton(onClick = back) { Text("Back to Settings") }
                         SafetyInfo()
                     } else {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Chats", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
-                            TextButton(enabled = !directory.creating, onClick = { about = true }) { Text("About") }
+                            TextButton(enabled = !directory.creating, onClick = { requested = Page.SETTINGS }) { Text("Settings") }
                         }
                         Text(if (capture) "Demo · Screen capture enabled · Test data only" else "Experimental · Test data only")
                         Button(enabled = directory.canAdd && !directory.creating,
@@ -152,6 +159,43 @@ private fun PhemeralScreen(directory: Directory, model: ClientViewModel, appWind
 }
 
 @Composable
+private fun UsernameSetting(model: ClientViewModel, epoch: Long) {
+    val scope = rememberCoroutineScope()
+    var saved by remember { mutableStateOf<String?>(null) }
+    var draft by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(true) }
+    var updated by remember { mutableStateOf(false) }
+    LaunchedEffect(epoch) {
+        saved = model.username(epoch)
+        draft = saved.orEmpty()
+        busy = false
+    }
+    if (saved == null) {
+        Text(if (busy) "Loading username…" else "Username unavailable. Reopen Settings to check before pairing.")
+        return
+    }
+    val valid = validLabel(draft)
+    OutlinedTextField(value = draft, onValueChange = { if (it.length <= 96) { draft = it; updated = false } },
+        modifier = Modifier.fillMaxWidth(), enabled = !busy, singleLine = true, isError = !valid,
+        label = { Text("Username (optional)") }, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false))
+    Text("People you pair with will see this name. Changing it won’t update existing chats.")
+    if (!valid) Text("Use up to 48 UTF-8 bytes without control characters.", color = MaterialTheme.colorScheme.error)
+    Row {
+        Button(enabled = !busy && valid && draft.trim() != saved, onClick = {
+            busy = true
+            scope.launch {
+                saved = model.username(epoch, draft)
+                draft = saved.orEmpty()
+                updated = saved != null
+                busy = false
+            }
+        }) { Text("Save") }
+        TextButton(enabled = !busy && draft.isNotEmpty(), onClick = { draft = ""; updated = false }) { Text("Clear") }
+    }
+    if (updated) Text(if (draft.isEmpty()) "Username cleared." else "Username saved.")
+}
+
+@Composable
 private fun capturePolicy(page: Page, appWindow: android.view.Window): Boolean {
     val capture = page.demoCaptureAllowed(BuildConfig.VERSION_NAME, BuildConfig.DEBUG)
     androidx.compose.runtime.DisposableEffect(appWindow, capture) {
@@ -168,7 +212,7 @@ private fun SessionScreen(state: ClientUiState, model: ConversationSession, appW
     val context = LocalContext.current
     var permissionDenied by remember { mutableStateOf(false) }
     var draft by remember(state.privacyEpoch) { mutableStateOf("") }
-    var editingPeer by remember(state.privacyEpoch, state.actions) { mutableStateOf<Boolean?>(null) }
+    var editingPeer by remember(state.privacyEpoch, state.actions) { mutableStateOf(false) }
     var confirmDelete by remember(state.privacyEpoch) { mutableStateOf<ActionTicket?>(null) }
     var pendingScan by remember(state.privacyEpoch) { mutableStateOf<ScanTicket?>(null) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -214,7 +258,8 @@ private fun SessionScreen(state: ClientUiState, model: ConversationSession, appW
                 IconButton(onClick = back) { Icon(painterResource(R.drawable.nav_back), "Back") }
                 if (page == Page.CHAT) PeerIcon()
                 Text(if (page == Page.CHAT) "$label · ${state.peerName}" else page.title,
-                    Modifier.weight(1f).padding(8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    Modifier.weight(1f).clickable(enabled = page == Page.CHAT && canOperate,
+                        onClickLabel = "Rename on this phone") { editingPeer = true }.padding(8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleLarge)
                 if (page == Page.CHAT) TextButton(onClick = { requested = Page.DETAILS }) { Text("Details") }
             }
@@ -226,7 +271,7 @@ private fun SessionScreen(state: ClientUiState, model: ConversationSession, appW
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 when (page) {
                     Page.STATUS -> Text(if (state.foreground) state.notice else "Phemeral")
-                    Page.ABOUT -> SafetyInfo()
+                    Page.ABOUT, Page.SETTINGS -> Unit
                     Page.HOME -> TextButton(onClick = home) { Text("Back to Chats") }
                     Page.DETAILS -> {
                         PeerIcon()
@@ -272,13 +317,6 @@ private fun SessionScreen(state: ClientUiState, model: ConversationSession, appW
                     }
                     Page.CHAT -> Unit
                 }
-                if ((page == Page.PAIR && state.phase == "unpaired") || page == Page.DETAILS) {
-                    OutlinedTextField(value = state.username, onValueChange = {}, readOnly = true, singleLine = true,
-                        label = { Text("My username (optional)") }, modifier = Modifier.fillMaxWidth(),
-                        trailingIcon = { TextButton(enabled = canOperate, onClick = { editingPeer = false }) { Text("Edit") } })
-                    Text(if (confirmed) "Changes apply to future pairings only." else "Shared with the other phone when you pair.")
-                    if (state.profileUnavailable) Text("Profile storage unavailable. Check the name before pairing.", color = MaterialTheme.colorScheme.error)
-                }
                 if (page == Page.PAIR) {
                     if (state.canStartExchange) Allocation(confirmed, canOperate) { a, b -> model.begin(state.actions, a, b) }
                     if (state.phase == "display_offer" || state.phase == "display_reply" || (confirmed && state.role == 0)) {
@@ -306,25 +344,25 @@ private fun SessionScreen(state: ClientUiState, model: ConversationSession, appW
             }
         }
     }
-    editingPeer?.let { peer ->
-        var value by remember(peer) { mutableStateOf(if (peer) state.peerName else state.username) }
+    if (editingPeer) {
+        var value by remember { mutableStateOf(state.peerName) }
         val valid = validLabel(value)
-        AlertDialog(onDismissRequest = { editingPeer = null },
-            title = { Text(if (peer) "Rename on this phone" else "My username") },
+        AlertDialog(onDismissRequest = { editingPeer = false },
+            properties = androidx.compose.ui.window.DialogProperties(securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn),
+            title = { Text("Rename on this phone") },
             text = {
                 Column {
                     OutlinedTextField(value, { if (it.length <= 96) value = it }, singleLine = true, isError = !valid,
-                        label = { Text(if (peer) "Local nickname" else "My username (optional)") },
+                        label = { Text("Local nickname") },
                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false))
                     Text(if (!valid) "Use up to 48 UTF-8 bytes without control characters."
-                        else if (peer) "Only you see this change. Clear to restore the original name."
-                        else "Shared when you pair. Reusing a name can make you recognizable.")
+                        else "Only you see this change. Clear to restore the original name.")
                 }
             },
             confirmButton = { TextButton(enabled = canOperate && valid, onClick = {
-                if (model.saveName(state.actions, peer, value)) editingPeer = null
+                if (model.renamePeer(state.actions, value)) editingPeer = false
             }) { Text("Save") } },
-            dismissButton = { TextButton(onClick = { editingPeer = null }) { Text("Cancel") } })
+            dismissButton = { TextButton(onClick = { editingPeer = false }) { Text("Cancel") } })
     }
     confirmDelete?.let { ticket -> AlertDialog(onDismissRequest = { confirmDelete = null }, title = { Text("Retire this relationship?") },
         text = { Text("Stops only this chat on this phone and commits a tombstone. Pads cannot be recovered. This does not remotely revoke a stolen key or guarantee erasure from flash/snapshots.") },
