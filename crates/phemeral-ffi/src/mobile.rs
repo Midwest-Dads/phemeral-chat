@@ -1,6 +1,6 @@
 //! Native serialized authority. Foreign UI never implements cryptography/readiness.
-use phemeral_session::mail;
 use phemeral_core::mobile::{MobileConversation, SecureStorage};
+use phemeral_session::mail;
 use phemeral_session::{AuthClient, FORWARD, OFFLINE, PRESENCE, PeerSession, REGISTERED};
 use std::{
     sync::{
@@ -69,12 +69,15 @@ impl SecureStorage for Storage {
     }
 }
 #[derive(uniffi::Record)]
-pub struct UnreadMail {pub id:Vec<u8>,pub text:String}
+pub struct UnreadMail {
+    pub id: Vec<u8>,
+    pub text: String,
+}
 #[derive(uniffi::Record)]
 pub struct MobileStatus {
- pub mailbox:bool,
- pub mail_ready:bool,
- pub can_deposit:bool,
+    pub mailbox: bool,
+    pub mail_ready: bool,
+    pub can_deposit: bool,
     pub peer_name: String,
     pub phase: String,
     pub role: u8,
@@ -97,16 +100,16 @@ pub struct NetworkStart {
 }
 #[derive(uniffi::Record)]
 pub struct NetworkUpdate {
- pub mail_event:String,
+    pub mail_event: String,
     pub outbound: Vec<Vec<u8>>,
     pub received: Vec<String>,
     pub peer_ready: bool,
 }
 struct Network {
- syncing:bool,
- uploading:bool,
- freezing:bool,
- frozen:bool,
+    syncing: bool,
+    uploading: bool,
+    freezing: bool,
+    frozen: bool,
     generation: u64,
     auth: AuthClient,
     peer: Option<PeerSession>,
@@ -173,9 +176,15 @@ impl MobileClient {
     pub fn status(&self) -> Result<MobileStatus> {
         let i = self.lock()?;
         let s = i.conversation.status()?;
-        let mail_ready=i.conversation.mailbox() && !s.needs_peer_confirmation && i.network.as_ref().is_some_and(|n|n.registered && !n.frozen && !n.freezing);
- Ok(MobileStatus {
- mailbox:i.conversation.mailbox(),mail_ready,can_deposit:mail_ready && i.network.as_ref().is_some_and(|n|!n.uploading),
+        let mail_ready = i.conversation.mailbox()
+            && !s.needs_peer_confirmation
+            && i.network
+                .as_ref()
+                .is_some_and(|n| n.registered && !n.frozen && !n.freezing);
+        Ok(MobileStatus {
+            mailbox: i.conversation.mailbox(),
+            mail_ready,
+            can_deposit: mail_ready && i.network.as_ref().is_some_and(|n| !n.uploading),
             peer_name: s.peer_name,
             phase: s.phase,
             role: s.role,
@@ -189,18 +198,40 @@ impl MobileClient {
             needs_peer_confirmation: s.needs_peer_confirmation,
         })
     }
-    pub fn unread_mail(&self)->Result<Vec<UnreadMail>>{Ok(self.lock()?.conversation.unread()?.into_iter().map(|(id,text)|UnreadMail{id,text}).collect())}
-    pub fn read_mail(&self,ids:Vec<Vec<u8>>)->Result<()>{Ok(self.lock()?.conversation.read_mail(ids)?)}
-    pub fn fetch_mail(&self,generation:u64,freeze:bool)->Result<Option<Vec<u8>>>{
-        let mut i=self.lock()?;
-        if !i.conversation.mailbox() || i.conversation.status()?.needs_peer_confirmation {return Err(MobileError::Unavailable);}
-        let n=i.network.as_mut().filter(|n|n.generation==generation && n.registered && !n.frozen && !n.freezing).ok_or(MobileError::Stale)?;
-        if freeze {
-         if n.syncing || n.uploading{return Err(MobileError::Busy);}
-         n.freezing=true;return Ok(Some(n.auth.seal(&[mail::FREEZE])?));
+    pub fn unread_mail(&self) -> Result<Vec<UnreadMail>> {
+        Ok(self
+            .lock()?
+            .conversation
+            .unread()?
+            .into_iter()
+            .map(|(id, text)| UnreadMail { id, text })
+            .collect())
+    }
+    pub fn read_mail(&self, ids: Vec<Vec<u8>>) -> Result<()> {
+        Ok(self.lock()?.conversation.read_mail(ids)?)
+    }
+    pub fn fetch_mail(&self, generation: u64, freeze: bool) -> Result<Option<Vec<u8>>> {
+        let mut i = self.lock()?;
+        if !i.conversation.mailbox() || i.conversation.status()?.needs_peer_confirmation {
+            return Err(MobileError::Unavailable);
         }
-        if n.syncing{return Ok(None);}
-        n.syncing=true;Ok(Some(n.auth.seal(&[mail::FETCH])?))
+        let n = i
+            .network
+            .as_mut()
+            .filter(|n| n.generation == generation && n.registered && !n.frozen && !n.freezing)
+            .ok_or(MobileError::Stale)?;
+        if freeze {
+            if n.syncing || n.uploading {
+                return Err(MobileError::Busy);
+            }
+            n.freezing = true;
+            return Ok(Some(n.auth.seal(&[mail::FREEZE])?));
+        }
+        if n.syncing {
+            return Ok(None);
+        }
+        n.syncing = true;
+        Ok(Some(n.auth.seal(&[mail::FETCH])?))
     }
     pub fn set_username(&self, name: String) -> Result<()> {
         Ok(self.lock()?.conversation.set_username(name)?)
@@ -209,16 +240,18 @@ impl MobileClient {
         Ok(self.lock()?.conversation.rename_peer(name)?)
     }
     pub fn begin_pairing(&self, alice: u16, bob: u16) -> Result<Vec<Vec<u8>>> {
-      self.begin_exchange(alice,bob,false)
+        self.begin_exchange(alice, bob, false)
     }
-    pub fn begin_exchange(&self,alice:u16,bob:u16,mailbox:bool)->Result<Vec<Vec<u8>>>{
+    pub fn begin_exchange(&self, alice: u16, bob: u16, mailbox: bool) -> Result<Vec<Vec<u8>>> {
         let mut i = self.lock()?;
-        if i.conversation.mailbox() && !i.network.as_ref().is_some_and(|n|n.frozen){return Err(MobileError::Unavailable);}
+        if i.conversation.mailbox() && !i.network.as_ref().is_some_and(|n| n.frozen) {
+            return Err(MobileError::Unavailable);
+        }
         i.network = None;
         self.active_generation.store(0, Ordering::SeqCst);
         i.scan_generation = fresh_generation()?;
         i.conversation.reset_scanner();
-        Ok(i.conversation.start_exchange(alice, bob,mailbox)?)
+        Ok(i.conversation.start_exchange(alice, bob, mailbox)?)
     }
     pub fn pairing_frames(&self) -> Result<Vec<Vec<u8>>> {
         Ok(self.lock()?.conversation.pairing_frames()?)
@@ -268,7 +301,10 @@ impl MobileClient {
         let generation = i.generation;
         self.active_generation.store(generation, Ordering::SeqCst);
         i.network = Some(Network {
- syncing:false,uploading:false,freezing:false,frozen:false,
+            syncing: false,
+            uploading: false,
+            freezing: false,
+            frozen: false,
             generation,
             auth,
             peer: None,
@@ -312,11 +348,15 @@ impl MobileClient {
         {
             return Err(MobileError::Stale);
         }
-        let mailbox=i.conversation.mailbox();
+        let mailbox = i.conversation.mailbox();
         if !i.network.as_ref().is_some_and(|n| {
             n.generation == generation
                 && n.registered
-                && if mailbox {!n.uploading && !n.freezing && !n.frozen} else {n.peer.as_ref().is_some_and(PeerSession::ready)}
+                && if mailbox {
+                    !n.uploading && !n.freezing && !n.frozen
+                } else {
+                    n.peer.as_ref().is_some_and(PeerSession::ready)
+                }
         }) {
             return Err(MobileError::Unavailable);
         }
@@ -335,8 +375,12 @@ impl MobileClient {
             return Err(MobileError::Unavailable);
         }
         if mailbox {
-            let mut put=vec![mail::PUT];put.extend(envelope);
-            let packet=n.auth.seal(&put)?;n.uploading=true;i.network=Some(n);return Ok(packet);
+            let mut put = vec![mail::PUT];
+            put.extend(envelope);
+            let packet = n.auth.seal(&put)?;
+            n.uploading = true;
+            i.network = Some(n);
+            return Ok(packet);
         }
         let p = n
             .peer
@@ -379,7 +423,8 @@ impl MobileClient {
         }
         i.network = Some(n);
         Ok(NetworkUpdate {
-            mail_event:String::new(),outbound,
+            mail_event: String::new(),
+            outbound,
             received: vec![],
             peer_ready,
         })
@@ -407,25 +452,48 @@ fn process(c: &mut MobileConversation, n: &mut Network, packet: &[u8]) -> Result
     if !n.auth.authenticated() {
         outbound.push(n.auth.respond(packet)?);
         return Ok(NetworkUpdate {
-            mail_event:String::new(),outbound,
+            mail_event: String::new(),
+            outbound,
             received,
             peer_ready: false,
         });
     }
-    let mut mail_event=String::new();
+    let mut mail_event = String::new();
     let plain = n.auth.open(packet)?;
     match plain.as_slice() {
-        [mail::STORED,id @ ..] if n.uploading=>{c.stored(id)?;n.uploading=false;mail_event="queued".into();}
-        [mail::BLOCKED] if n.uploading || n.freezing=>{n.uploading=false;n.freezing=false;mail_event="blocked".into();}
-        [mail::FROZEN] if n.freezing=>{n.freezing=false;n.frozen=true;mail_event="frozen".into();}
-        [mail::CHANGED] if n.registered && c.mailbox()=>{
-          if !n.syncing && !n.freezing && !n.frozen && !c.status()?.needs_peer_confirmation {n.syncing=true;outbound.push(n.auth.seal(&[mail::FETCH])?);mail_event="fetch".into();}
+        [mail::STORED, id @ ..] if n.uploading => {
+            c.stored(id)?;
+            n.uploading = false;
+            mail_event = "queued".into();
         }
-        [mail::PAGE] if n.syncing=>{n.syncing=false;mail_event="done".into();}
-        [mail::PAGE,page @ ..] if n.syncing=>{
-           received=c.receive_page(page)?;
-           let mut ack=vec![mail::ACK_NEXT];for object in page.chunks_exact(mail::SIZE){ack.extend(&object[..mail::ID]);}
-           outbound.push(n.auth.seal(&ack)?);
+        [mail::BLOCKED] if n.uploading || n.freezing => {
+            n.uploading = false;
+            n.freezing = false;
+            mail_event = "blocked".into();
+        }
+        [mail::FROZEN] if n.freezing => {
+            n.freezing = false;
+            n.frozen = true;
+            mail_event = "frozen".into();
+        }
+        [mail::CHANGED] if n.registered && c.mailbox() => {
+            if !n.syncing && !n.freezing && !n.frozen && !c.status()?.needs_peer_confirmation {
+                n.syncing = true;
+                outbound.push(n.auth.seal(&[mail::FETCH])?);
+                mail_event = "fetch".into();
+            }
+        }
+        [mail::PAGE] if n.syncing => {
+            n.syncing = false;
+            mail_event = "done".into();
+        }
+        [mail::PAGE, page @ ..] if n.syncing => {
+            received = c.receive_page(page)?;
+            let mut ack = vec![mail::ACK_NEXT];
+            for object in page.chunks_exact(mail::SIZE) {
+                ack.extend(&object[..mail::ID]);
+            }
+            outbound.push(n.auth.seal(&ack)?);
         }
         [kind, online]
             if (*kind == REGISTERED && !n.registered) || (*kind == PRESENCE && n.registered) =>
@@ -470,7 +538,8 @@ fn process(c: &mut MobileConversation, n: &mut Network, packet: &[u8]) -> Result
         _ => return Err(MobileError::Invalid),
     }
     Ok(NetworkUpdate {
-        mail_event,outbound,
+        mail_event,
+        outbound,
         received,
         peer_ready: n.peer.as_ref().is_some_and(PeerSession::ready),
     })

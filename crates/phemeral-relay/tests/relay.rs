@@ -514,30 +514,63 @@ async fn health_is_not_pairing_readiness() {
 }
 
 #[tokio::test]
-async fn offline_mail_across_restart(){
- let dir=tempfile::tempdir().unwrap();let path=dir.path().join("mail");
- async fn start(path:&std::path::Path)->Server{
- let relay=Relay::with_mailbox(Config{origin:ORIGIN.into(),..Config::default()},path.into()).await.unwrap();
- let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();let addr=listener.local_addr().unwrap();
- Server{task:tokio::spawn(serve(listener,relay.clone())),relay,http:String::new(),ws:format!("ws://{addr}/v0/ws")}
- }
- let s=start(&path).await;
- let a=phemeral_ffi::MobileClient::create(Arc::new(Memory::default())).unwrap();
- let b=phemeral_ffi::MobileClient::create(Arc::new(Memory::default())).unwrap();
- let reply=scan(&b,a.begin_exchange(3,2,true).unwrap());let proof=scan(&a,reply);scan(&b,proof);
- let mut a=Phone::connect(a,&s.ws).await;let mut b=Phone::connect(b,&s.ws).await;
- drive(&mut a,&mut b,None).await;
- b.socket.close(None).await.unwrap();closed(&mut b.socket).await;a.step().await;
- assert!(!a.client.status().unwrap().peer_ready);
- for _ in 0..2{a.send("fixture").await;a.step().await;assert!(a.client.status().unwrap().can_deposit);}
- assert_eq!(a.client.status().unwrap().remaining,1);
- drop(a);s.stop().await;
- let s=start(&path).await;let mut b=Phone::connect(b.client,&s.ws).await;b.step().await;b.step().await;
- for pass in 0..2{
- let packet=b.client.fetch_mail(b.generation,false).unwrap().unwrap();assert!(b.client.fetch_mail(b.generation,false).unwrap().is_none());
- b.socket.send(Message::Binary(packet.into())).await.unwrap();b.step().await;
- if pass==0 {b.step().await;}
- assert_eq!(b.received.len(),2);assert_eq!(b.client.unread_mail().unwrap().len(),2);
- }
- s.stop().await;
+async fn offline_mail_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mail");
+    async fn start(path: &std::path::Path) -> Server {
+        let relay = Relay::with_mailbox(
+            Config {
+                origin: ORIGIN.into(),
+                ..Config::default()
+            },
+            path.into(),
+        )
+        .await
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        Server {
+            task: tokio::spawn(serve(listener, relay.clone())),
+            relay,
+            http: String::new(),
+            ws: format!("ws://{addr}/v0/ws"),
+        }
+    }
+    let s = start(&path).await;
+    let a = phemeral_ffi::MobileClient::create(Arc::new(Memory::default())).unwrap();
+    let b = phemeral_ffi::MobileClient::create(Arc::new(Memory::default())).unwrap();
+    let reply = scan(&b, a.begin_exchange(3, 2, true).unwrap());
+    let proof = scan(&a, reply);
+    scan(&b, proof);
+    let mut a = Phone::connect(a, &s.ws).await;
+    let mut b = Phone::connect(b, &s.ws).await;
+    drive(&mut a, &mut b, None).await;
+    b.socket.close(None).await.unwrap();
+    closed(&mut b.socket).await;
+    a.step().await;
+    assert!(!a.client.status().unwrap().peer_ready);
+    for _ in 0..2 {
+        a.send("fixture").await;
+        a.step().await;
+        assert!(a.client.status().unwrap().can_deposit);
+    }
+    assert_eq!(a.client.status().unwrap().remaining, 1);
+    drop(a);
+    s.stop().await;
+    let s = start(&path).await;
+    let mut b = Phone::connect(b.client, &s.ws).await;
+    b.step().await;
+    b.step().await;
+    for pass in 0..2 {
+        let packet = b.client.fetch_mail(b.generation, false).unwrap().unwrap();
+        assert!(b.client.fetch_mail(b.generation, false).unwrap().is_none());
+        b.socket.send(Message::Binary(packet.into())).await.unwrap();
+        b.step().await;
+        if pass == 0 {
+            b.step().await;
+        }
+        assert_eq!(b.received.len(), 2);
+        assert_eq!(b.client.unread_mail().unwrap().len(), 2);
+    }
+    s.stop().await;
 }
