@@ -18,15 +18,17 @@ and download **phemeral-android-0.0.4.apk** on each phone. [Verify the APK](docs
 before installing it. Pair in person and keep both phones online to exchange messages.
 No Play Store installation is required.
 
-## Android names (new in 0.0.4)
+## Android names
 
-Before scanning or showing an offer, use **Edit** beside **My username**. Save a name
-or leave it blank. Use matching upgraded builds: the two phones exchange optional
-names privately in the initial QR flow, not through a directory or the relay.
-After local confirmation, tap the chat title to rename the person on this phone.
-Clear the nickname to restore their original name (or **Peer**). Names aren't verified,
-needn't be unique and may identify you across pairings. Editing your own name affects
-future pairings only. Existing relationships keep working without re-pairing.
+In the current source, open **Chats → Settings → Username**. Enter a name and tap
+**Save**, or **Clear → Save** to leave it blank. (The 0.0.4 APK above uses **Edit**
+beside **My username** instead.) No setup is required before pairing.
+
+Matching upgraded phones automatically exchange optional names in the initial private
+QR flow, never through a directory or the relay. The other phone shows your name or
+**Peer**. Tap a chat title to rename that person on this phone only; empty the nickname
+and save to restore the original title. Names aren't verified or unique and reusing one
+can identify you across pairings. Changes in Settings affect only future pairings.
 
 ## Production application candidate
 
