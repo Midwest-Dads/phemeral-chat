@@ -19,6 +19,7 @@ internal data class Directory(
     val canAdd: Boolean = false,
     val creating: Boolean = false,
     val failure: Boolean = false,
+    val creationFailed: Boolean = false,
     val epoch: Long = 0,
 )
 
@@ -47,13 +48,13 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun session(id: String) = repository.handle(id)?.let { owner ->
-        ConversationSession(id, owner, worker, { repository.profile(getApplication<Application>(), it) }) {
+        ConversationSession(id, owner, worker, { repository.profile(getApplication<Application>(), it) }) { retired ->
             try {
                 repository.retire(id, owner)
                 synchronized(this) {
                     val current = directory.value
                     directory.value = current.copy(rows = current.rows - id, canAdd = repository.canAdd,
-                        selected = current.selected?.takeUnless { selected -> selected === it })
+                        selected = current.selected?.takeUnless { it === retired })
                 }
             } catch (_: Exception) { fail() }
         }
@@ -63,11 +64,19 @@ class ClientViewModel(application: Application) : AndroidViewModel(application) 
         val current = directory.value
         if (!current.foreground || current.epoch != epoch || current.selected != null ||
             current.creating || !current.canAdd || cleared) return
-        directory.value = current.copy(creating = true)
+        directory.value = current.copy(creating = true, creationFailed = false)
         scope.launch {
             if (directory.value.failure || !directory.value.creating) return@launch
             try {
-                val next = checkNotNull(session(repository.add()))
+                val id = try { repository.add() } catch (failure: Exception) {
+                    // A failed new store before catalog publication cannot invalidate its siblings.
+                    if (!repository.canAdd) throw failure
+                    synchronized(this@ClientViewModel) {
+                        directory.value = directory.value.copy(creating = false, creationFailed = true)
+                    }
+                    return@launch
+                }
+                val next = checkNotNull(session(id))
                 synchronized(this@ClientViewModel) {
                     val now = directory.value
                     next.setForeground(now.foreground)

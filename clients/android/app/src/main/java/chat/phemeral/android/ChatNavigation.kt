@@ -51,3 +51,9 @@ internal fun Directory.label(id: String): String {
     val length = (6..id.length).first { n -> rows.keys.none { it != id && it.startsWith(id.take(n)) } }
     return "#${id.take(length)}"
 }
+
+internal fun ClientUiState.hidden() = copy(
+    username = "", peerName = "Peer", foreground = false, peerReady = false, connection = "Offline",
+    scanner = false, scanTicket = null, actions = null, frames = emptyList(), messages = emptyList(),
+    unread = false, privacyEpoch = privacyEpoch + 1,
+)

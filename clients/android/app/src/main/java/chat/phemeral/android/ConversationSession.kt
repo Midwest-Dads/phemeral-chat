@@ -1,11 +1,12 @@
 package chat.phemeral.android
 
 import android.os.SystemClock
-import kotlinx.coroutines.CoroutineDispatcher
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.random.Random
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.yield
@@ -60,6 +61,7 @@ internal class ConversationSession(
     private val retired: (ConversationSession) -> Unit,
 ) : AutoCloseable {
     private val selected = AtomicBoolean(false)
+    private val profilePending = AtomicBoolean(false)
     private val reading = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + worker)
     private val commands = Channel<Command>(32)
@@ -122,7 +124,8 @@ internal class ConversationSession(
                     finally { releaseCommand(command) }
                     yield() // A hot socket must not starve another relationship.
                 }
-            } catch (_: Exception) { fatalStorage() }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { fatalStorage() }
             catch (_: LinkageError) { fatalStorage() }
             finally {
                 synchronized(lifecycleLock) { alive.set(false); foreground.set(false); stopCurrentSocket() }
@@ -137,11 +140,12 @@ internal class ConversationSession(
     }
 
     fun select(value: Boolean) = synchronized(lifecycleLock) {
+        profilePending.set(value)
         selected.set(value)
         reading.set(false)
         actionEpoch.incrementAndGet()
         scanEpoch.incrementAndGet()
-        mutableState.update { it.copy(actions = null, scanner = false, scanTicket = null,
+        mutableState.update { it.copy(username = "", actions = null, scanner = false, scanTicket = null,
             frames = emptyList(), privacyEpoch = it.privacyEpoch + 1) }
         commands.trySend(Command.Wake)
         Unit
@@ -164,8 +168,7 @@ internal class ConversationSession(
         if (!value) {
             scanEpoch.incrementAndGet()
             actionEpoch.incrementAndGet()
-            mutableState.update { it.copy(username = "", peerName = "Peer", foreground = false, peerReady = false, connection = "Offline",
-                scanner = false, scanTicket = null, actions = null, frames = emptyList(), messages = emptyList(), unread = false, privacyEpoch = it.privacyEpoch + 1) }
+            mutableState.update { it.hidden() }
         } else mutableState.update { it.copy(foreground = true) }
         commands.trySend(Command.Wake)
     }
@@ -175,6 +178,8 @@ internal class ConversationSession(
         try {
             username = profile(replacement)
         } catch (_: Exception) {
+            username = ""
+            handle.setUsername("") // Never silently reuse a stale installation label.
             mutableState.update { it.copy(profileUnavailable = true) }
             return false
         }
@@ -241,14 +246,16 @@ internal class ConversationSession(
             is Command.User -> { if (valid(command.ticket)) execute(command.operation, command.ticket) }
             Command.Wake -> {
                 if (!foreground.get()) invalidateNative()
-                if (selected.get()) loadProfile()
                 refresh()
                 maybeConnect()
             }
             Command.Tick -> {
                 val connection = active.get()
                 if (connection != null && isCurrent(connection)) connection.generation.get()?.let { applyUpdate(connection, client().tick(it)) }
-                else { invalidateNative(); refresh(); maybeConnect() }
+                else {
+                    invalidateNative()
+                    if (foreground.get() && (wantConnection || profilePending.get())) { refresh(); maybeConnect() }
+                }
             }
             is Command.Opened -> if (isCurrent(command.connection)) {
                 val address = RelayAddress.parse(BuildConfig.RELAY_ENDPOINT, BuildConfig.TEST_RELAY)
@@ -264,12 +271,11 @@ internal class ConversationSession(
             is Command.Closed -> {
                 if (command.connection.owner !== handle || command.connection.id != sequence.get()) return
                 // Generation is scoped to a native instance. Never invoke a replacement client's session.
-                if (command.connection.owner === handle) command.generation?.let { command.connection.owner.client.networkClosed(it) }
-                if (command.connection.id == sequence.get()) {
-                    failures = (failures + 1).coerceAtMost(5)
-                    retryAt = SystemClock.elapsedRealtime() + (1_000L shl failures).coerceAtMost(30_000) + Random.nextLong(1_000)
-                    refresh("Disconnected. Any attempted delivery remains unconfirmed.")
-                }
+                command.generation?.let { handle.client.networkClosed(it) }
+                if (!wantConnection) return
+                failures = (failures + 1).coerceAtMost(5)
+                retryAt = SystemClock.elapsedRealtime() + (1_000L shl failures).coerceAtMost(30_000) + Random.nextLong(1_000)
+                refresh("Disconnected. Any attempted delivery remains unconfirmed.")
             }
             Command.Connect -> {
                 scanEpoch.incrementAndGet()
@@ -284,7 +290,7 @@ internal class ConversationSession(
                 val packet = client().prepareMessage(generation, command.text)
                 val queued = isCurrent(command.connection) && command.connection.transport.send(packet)
                 mutableState.update {
-                    it.copy(messages = if (isCurrent(command.connection)) (it.messages + ChatLine(command.text, true)).takeLast(100) else emptyList())
+                    if (isCurrent(command.connection)) it.copy(messages = (it.messages + ChatLine(command.text, true)).takeLast(100)) else it
                 }
                 refresh(if (queued) "Delivery unconfirmed. Never automatically retried." else "Delivery unconfirmed; the reserved slot is spent.")
             }
@@ -343,6 +349,7 @@ internal class ConversationSession(
         refresh()
     }
     private fun refresh(notice: String? = null) {
+        if (selected.get() && profilePending.compareAndSet(true, false)) loadProfile()
         val status = client().status()
         if (mutableState.value.phase != status.phase) actionEpoch.incrementAndGet()
         val owner = handle
@@ -351,9 +358,9 @@ internal class ConversationSession(
             val connection = active.get()
             val ready = foreground.get() && connection?.live?.get() == true && connection.generation.get() == status.networkGeneration && status.peerReady
             it.copy(initialized = true, phase = status.phase,
-                username = if (foreground.get()) username else "",
+                username = if (foreground.get() && selected.get() && !profilePending.get()) username else "",
                 peerName = if (foreground.get()) status.peerName.ifBlank { "Peer" } else "Peer", role = status.role.toInt(), remaining = status.remaining,
-                actions = if (foreground.get() && selected.get()) actionTicket else null,
+                actions = if (foreground.get() && selected.get() && !profilePending.get()) actionTicket else null,
                 needsPeerConfirmation = status.needsPeerConfirmation,
                 foreground = foreground.get(), peerReady = ready, busy = false,
                 connection = if (ready) "Authenticated peer ready" else if (connection?.live?.get() == true) "Connecting / waiting for authenticated peer" else "Offline",
@@ -443,7 +450,7 @@ internal class ConversationSession(
         wantConnection = false
         stopCurrentSocket()
         mutableState.update { it.copy(username = "", peerName = "Peer", initialized = false, fatal = true, busy = false, peerReady = false, scanner = false, scanTicket = null, actions = null,
-            frames = emptyList(), messages = emptyList(), phase = "failed", connection = "Disabled",
+            frames = emptyList(), messages = emptyList(), unread = false, phase = "failed", connection = "Disabled",
             notice = "Protected state or native client unavailable. No reset was performed. Close and reopen the app; do not clear data to recover pads.", privacyEpoch = it.privacyEpoch + 1) }
     }
     override fun close() {
@@ -452,8 +459,8 @@ internal class ConversationSession(
             foreground.set(false)
             stopCurrentSocket()
         }
+        mutableState.update { it.hidden() }
         commands.close()
         scope.cancel()
-
     }
 }

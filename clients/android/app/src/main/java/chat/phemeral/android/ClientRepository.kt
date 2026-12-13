@@ -96,7 +96,9 @@ internal class ClientRepository<T : AutoCloseable> private constructor(
         check(id !in ids)
         val entry = acquire(id, true)
         try {
-            check(!deleted(entry.handle) && entry.store.load().isNotEmpty())
+            check(!deleted(entry.handle))
+            val initialized = entry.store.load()
+            try { check(initialized.isNotEmpty()) } finally { initialized.fill(0) }
             publish(ids + id)
             entries[id] = entry
             return id

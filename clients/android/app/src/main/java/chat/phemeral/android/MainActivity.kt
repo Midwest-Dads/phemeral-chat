@@ -117,6 +117,7 @@ private fun PhemeralScreen(directory: Directory, model: ClientViewModel, appWind
                             onClick = { model.newChat(directory.epoch) }, modifier = Modifier.fillMaxWidth()) {
                             Text(if (directory.creating) "Creating…" else "+ New chat")
                         }
+                        if (directory.creationFailed) Text("Could not initialize a new chat. Existing chats were kept.")
                         if (!directory.canAdd) Text(if (directory.rows.size >= ConversationCatalog.LIMIT)
                             "Chat limit reached. Retire a chat to make room." else "Original pairing unavailable. No reset performed.")
                         if (directory.rows.isEmpty()) Text("Pair two phones in person to start chatting.")

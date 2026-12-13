@@ -64,4 +64,17 @@ class ChatNavigationTest {
         val rows = Directory(rows = mapOf("1234567" to null, "1234568" to null))
         assertFalse(rows.label("1234567") == rows.label("1234568"))
     }
+    @Test fun backgroundClearsEveryTranscriptAndOpticalDisplay() {
+        val sessions = listOf(paired.receive(listOf("one"), true), paired.receive(listOf("two"), false))
+        sessions.forEach { before ->
+            val hidden = before.copy(username = "a", peerName = "b", scanner = true,
+                frames = listOf(byteArrayOf(1))).hidden()
+            assertTrue(hidden.messages.isEmpty() && hidden.frames.isEmpty())
+            assertFalse(hidden.foreground || hidden.scanner || hidden.peerReady || hidden.unread)
+            assertTrue(hidden.username.isEmpty() && hidden.peerName == "Peer")
+            assertTrue(hidden.privacyEpoch > before.privacyEpoch)
+            assertEquals(before.remaining, hidden.remaining)
+            assertTrue(hidden.receive(listOf("late"), false).messages.isEmpty())
+        }
+    }
 }

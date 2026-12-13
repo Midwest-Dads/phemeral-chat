@@ -15,7 +15,8 @@ import org.junit.rules.TemporaryFolder
 class ClientRepositoryTest {
     @get:Rule val temporary = TemporaryFolder()
     private val keys = mutableMapOf<String, SecretKey>()
-    private var failCatalogAfterRename = false
+    private var fault = ""
+    private var failInitialization = false
     private fun store(name: String, create: Boolean): DurableStateFile {
         val directory = File(temporary.root, name)
         val custody = object : StateKeys {
@@ -24,10 +25,19 @@ class ClientRepositoryTest {
             override fun create() = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey().also { keys[name] = it }
         }
         val operations = object : DurableFileOps {
-            override fun syncDirectory(directory: File) = Unit
+            private fun interrupt(stage: String) {
+                if (name == "catalog" && fault == stage) throw IOException("injected")
+            }
+            override fun syncDirectory(directory: File) = interrupt(if (directory == temporary.root) "parent" else "directory")
+            override fun writeAndSync(pending: File, bytes: ByteArray) {
+                interrupt("write")
+                super.writeAndSync(pending, bytes)
+                interrupt("sync")
+            }
             override fun replace(pending: File, state: File) {
+                interrupt("rename")
                 Files.move(pending.toPath(), state.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-                if (name == "catalog" && failCatalogAfterRename) throw IOException("injected")
+                interrupt("replaced")
             }
         }
         return DurableStateFile.open(directory, custody, operations, create)
@@ -40,7 +50,10 @@ class ClientRepositoryTest {
     }
     private var latest: Handle? = null
     private fun repository(create: Boolean) = ClientRepository.open(store("catalog", create), ::store, { file ->
-        if (file.newlyCreated) file.put("unpaired")
+        if (file.newlyCreated) {
+            file.put("unpaired")
+            if (failInitialization) throw IOException("injected")
+        }
         Handle(file).also { latest = it }
     }, { it.phase == "deleted" })
 
@@ -99,21 +112,66 @@ class ClientRepositoryTest {
 
     @Test fun ambiguousCatalogCommitClosesNewHandleAndNeverRetriesLiveRepository() {
         val repo = repository(true)
-        failCatalogAfterRename = true
+        fault = "replaced"
         assertThrows(IOException::class.java) { repo.add() }
         assertTrue(latest!!.closed)
         assertThrows(IllegalStateException::class.java) { repo.add() }
         repo.close()
-        failCatalogAfterRename = false
+        fault = ""
         repository(false).use { assertEquals("unpaired", it.handle(it.ids.single())?.phase) }
+    }
+
+    @Test fun failedInitializationDoesNotPublishOrDisableSiblings() {
+        val id = legacy("confirmed:2")
+        repository(false).use { repo ->
+            failInitialization = true
+            assertThrows(IOException::class.java) { repo.add() }
+            assertTrue(repo.canAdd)
+            assertEquals(listOf(id), repo.ids)
+            assertEquals("confirmed:2", repo.handle(id)?.phase)
+        }
+        repository(false).use { assertEquals(listOf(id), it.ids) }
+    }
+
+    @Test fun catalogFaultMatrixNeverResurrectsOrResets() {
+        for (stage in listOf("write", "sync", "rename", "replaced", "directory", "parent")) {
+            val id = legacy("confirmed:1")
+            fault = stage
+            assertThrows(IOException::class.java) { repository(false) }
+            fault = ""
+            repository(false).use { repo ->
+                assertEquals("confirmed:1", repo.handle(id)?.phase)
+                fault = stage
+                assertThrows(IOException::class.java) { repo.add() }
+                assertFalse(repo.canAdd)
+            }
+            fault = ""
+            repository(false).use { repo ->
+                val published = stage in listOf("replaced", "directory", "parent")
+                assertEquals(if (published) 2 else 1, repo.ids.size)
+                val other = if (published) repo.ids.last() else repo.add()
+                val retiring = checkNotNull(repo.handle(other))
+                retiring.file.put("deleted")
+                fault = stage
+                assertThrows(IOException::class.java) { repo.retire(other, retiring) }
+                assertFalse(repo.canAdd)
+            }
+            fault = ""
+            repository(false).use { repo ->
+                assertEquals(listOf(id), repo.ids)
+                assertEquals("confirmed:1", repo.handle(id)?.phase)
+            }
+            assertTrue(File(temporary.root, "catalog").deleteRecursively())
+            keys.remove("catalog")
+        }
     }
 
     @Test fun interruptedMigrationDoesNotReinitializeExistingState() {
         val id = legacy("confirmed:2")
-        failCatalogAfterRename = true
+        fault = "replaced"
         assertThrows(IOException::class.java) { repository(false) }
         assertTrue(latest!!.closed)
-        failCatalogAfterRename = false
+        fault = ""
         repository(false).use { assertEquals("confirmed:2", it.handle(id)?.phase) }
     }
 
