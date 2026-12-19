@@ -31,7 +31,7 @@ concurrency:
 jobs:
   build:
     if: github.ref == 'refs/heads/main' && inputs.operation == 'build'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       CARGO_BUILD_JOBS: '2'
@@ -104,7 +104,7 @@ jobs:
           retention-days: 30
   publish:
     if: github.ref == 'refs/heads/main' && inputs.operation == 'publish'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
