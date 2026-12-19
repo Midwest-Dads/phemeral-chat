@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   rust:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       CARGO_BUILD_JOBS: '2'
@@ -46,7 +46,7 @@ jobs:
       upload_image: true
   advisories:
     if: github.ref == 'refs/heads/production/qualification'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
       CARGO_BUILD_JOBS: '2'

@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   validate:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       sha: ${{ steps.source.outputs.sha }}
@@ -52,7 +52,7 @@ jobs:
   publish:
     if: inputs.operation == 'publish'
     needs: [validate, verify]
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
